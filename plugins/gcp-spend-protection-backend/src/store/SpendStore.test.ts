@@ -243,4 +243,55 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
       expect.arrayContaining(['demo-project-001', 'demo-project-002']),
     );
   });
+
+  it('keeps one pending threshold request per project: a second one updates the first', async () => {
+    const base = {
+      projectId: 'demo-project-003',
+      requesterEmail: 'owner@example.com',
+      requestedThreshold: 9000,
+      requestedCapMode: 'SOFT' as const,
+      requestedMarginPct: null,
+      justification: 'launch month',
+      createdAt: at(1),
+    };
+    const first = await store.createThresholdRequest(base);
+    expect(first.updated).toBe(false);
+    const second = await store.createThresholdRequest({
+      ...base,
+      requestedThreshold: 12000,
+      justification: 'launch month, two regions',
+      createdAt: at(2),
+    });
+    expect(second).toEqual({ id: first.id, updated: true });
+    const pending = await store.listThresholdRequests({
+      projectIds: ['demo-project-003'],
+      status: ['PENDING'],
+    });
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      id: first.id,
+      requestedThreshold: 12000,
+      justification: 'launch month, two regions',
+      status: 'PENDING',
+    });
+  });
+
+  it('serialises concurrent requests for one project into a single pending row', async () => {
+    await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        store.createThresholdRequest({
+          projectId: 'demo-project-404',
+          requesterEmail: 'owner@example.com',
+          requestedThreshold: 5000 + i,
+          requestedCapMode: 'SOFT',
+          requestedMarginPct: null,
+          justification: `try ${i}`,
+          createdAt: at(i),
+        }),
+      ),
+    );
+    expect(
+      await store.listThresholdRequests({ projectIds: ['demo-project-404'] }),
+    ).toHaveLength(1);
+  });
 });

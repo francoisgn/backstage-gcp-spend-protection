@@ -57,9 +57,41 @@ export type StoreAckResult =
   | { ok: true; alert: StoredAlert }
   | { ok: false; error: 'not_found' | 'note_required' | 'invalid_transition' };
 
+export interface ThresholdRequest {
+  id: number;
+  projectId: string;
+  requesterEmail: string;
+  requestedThreshold: number;
+  requestedCapMode: CapMode;
+  requestedMarginPct: number | null;
+  justification: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  decidedBy: string | null;
+  decisionReason: string | null;
+  createdAt: Date;
+  decidedAt: Date | null;
+}
+
 export interface SpendStore {
   getPolicy(projectId: string): Promise<ProjectPolicy | undefined>;
   listPolicies(projectIds?: string[]): Promise<ProjectPolicy[]>;
+  /** Creates the project's PENDING request, or updates it when one exists (one pending request per project). */
+  createThresholdRequest(
+    request: Pick<
+      ThresholdRequest,
+      | 'projectId'
+      | 'requesterEmail'
+      | 'requestedThreshold'
+      | 'requestedCapMode'
+      | 'requestedMarginPct'
+      | 'justification'
+      | 'createdAt'
+    >,
+  ): Promise<{ id: number; updated: boolean }>;
+  listThresholdRequests(filter?: {
+    projectIds?: string[];
+    status?: ThresholdRequest['status'][];
+  }): Promise<ThresholdRequest[]>;
   /** Every project with a policy or cached daily costs, sorted, once each (the admin's "all projects"). */
   knownProjectIds(): Promise<string[]>;
   upsertPolicy(policy: ProjectPolicy): Promise<void>;
@@ -241,6 +273,51 @@ export function createSpendStore(knex: Knex): SpendStore {
         .orderBy('project_id');
       if (projectIds) q.whereIn('project_id', projectIds);
       return (await q).map(toPolicy);
+    },
+    async createThresholdRequest(r) {
+      const { rows } = await knex.raw(
+        `INSERT INTO spend_threshold_requests
+           (project_id, requester_email, requested_threshold, requested_cap_mode, requested_margin_pct,
+            justification, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)
+         ON CONFLICT (project_id) WHERE status = 'PENDING' DO UPDATE SET
+           requester_email = EXCLUDED.requester_email,
+           requested_threshold = EXCLUDED.requested_threshold,
+           requested_cap_mode = EXCLUDED.requested_cap_mode,
+           requested_margin_pct = EXCLUDED.requested_margin_pct,
+           justification = EXCLUDED.justification,
+           created_at = EXCLUDED.created_at
+         RETURNING id, (xmax <> 0) AS updated`,
+        [
+          r.projectId,
+          r.requesterEmail,
+          r.requestedThreshold,
+          r.requestedCapMode,
+          r.requestedMarginPct,
+          r.justification,
+          r.createdAt,
+        ],
+      );
+      return { id: Number(rows[0].id), updated: rows[0].updated === true };
+    },
+    async listThresholdRequests(filter = {}) {
+      const q = knex('spend_threshold_requests').select('*').orderBy('id');
+      if (filter.projectIds) q.whereIn('project_id', filter.projectIds);
+      if (filter.status) q.whereIn('status', filter.status);
+      return (await q).map(r => ({
+        id: Number(r.id),
+        projectId: r.project_id,
+        requesterEmail: r.requester_email,
+        requestedThreshold: num(r.requested_threshold),
+        requestedCapMode: r.requested_cap_mode,
+        requestedMarginPct: r.requested_margin_pct,
+        justification: r.justification,
+        status: r.status,
+        decidedBy: r.decided_by,
+        decisionReason: r.decision_reason,
+        createdAt: new Date(r.created_at),
+        decidedAt: r.decided_at ? new Date(r.decided_at) : null,
+      }));
     },
     async knownProjectIds() {
       const rows = await knex
