@@ -58,7 +58,8 @@ Rules for the agent, all phases:
   `https://<backstage-host>/api/gcp-spend-protection/v1/pubsub/budget`, with a dedicated service account and an
   explicit audience ([Authenticate push](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions)).
 - The billing export dataset readable by the plugin's service account.
-- `templates/terraform/` 🚧 Planned (LOT-001): reference snippets; adapt names, never copy values from this repo.
+- `templates/terraform/` (`main.tf` IAM bindings, `pubsub.tf` topic and OIDC push subscription): reference snippets
+  where every value is a variable; adapt names, never copy values from this repo.
 - **Stop and ask** before creating anything in a shared landing zone.
 
 ## Phase 3. IAM
@@ -71,8 +72,13 @@ Backstage backend's service account. Enforcement roles are granted only if a har
 
 1. Add `@belayline/backstage-plugin-gcp-spend-protection-backend` to the backend and
    `@belayline/backstage-plugin-gcp-spend-protection` to the app (`templates/backend-wiring.ts`,
-   `templates/frontend-wiring.tsx`). 🚧 Planned (LOT-001/LOT-002): the packages are not published yet.
-2. Copy the keys you need from `templates/app-config.example.yaml` into the company's `app-config.yaml`; keep
+   `templates/frontend-wiring.tsx`). The packages are not published to npm yet (`docs/DECISIONS.md` ›
+   `npm.publication`): consume them as a git dependency pinned to a commit. The backend needs PostgreSQL (its Knex
+   migrations run on start), the catalog (the signed-in user's e-mail is read from `spec.profile.email`) and the
+   gcp-core service (`gcpCoreServiceRef`; without `gcpCore` config it is fully simulated).
+2. Grant the Backstage permissions of [docs/iam-permissions.md](docs/iam-permissions.md) › Backstage permissions in
+   the company's permission policy. **Stop and ask** who gets `gcp.spend.admin.manage`.
+3. Copy the keys you need from `templates/app-config.example.yaml` into the company's `app-config.yaml`; keep
    `mode: shadow`; read ids from environment variables.
 
 ## Phase 5. CI jobs (GitOps mode only)
@@ -83,8 +89,12 @@ proposes in merge requests. Actions pinned by SHA, WIF bound to one protected br
 ## Phase 6. Verify, in shadow mode
 
 - `GET /api/gcp-spend-protection/v1/health` answers `{"status":"ok"}`.
-- 🚧 Planned (LOT-001): a test Pub/Sub message is accepted once, a redelivery is not counted twice, a request without a
-  valid OIDC token gets 401; the billing export scan reports its freshness; a simulated explosion raises a growth alert.
+- `GET /api/gcp-spend-protection/v1/projects`, signed in, lists only the projects gcp-core grants you; another
+  project id in `GET /v1/projects/:projectId` answers 404; without `gcp.spend.project.read` the answer is 403.
+- With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
+  test budget message is accepted once and a redelivery (same `messageId`) is not counted twice.
+- With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL
+  advisory lock) and records the export freshness; the job summary is logged.
 
 ## Phase 7. Report upstream
 

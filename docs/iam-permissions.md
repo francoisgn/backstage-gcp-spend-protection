@@ -2,7 +2,7 @@
 
 Every permission the plugin's service account needs, why, and on which resource. Least privilege: grant only the
 rows of the features you enable. Google access is ADC or workload identity federation, never a key file. Sources are
-the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` (🚧 Planned, LOT-001) holds the bindings.
+the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` holds reference bindings.
 
 ## Read path (always)
 
@@ -36,3 +36,16 @@ The plugin needs no Pub/Sub permission to receive.
 | `reversible-workload-stop` (quotas) | `cloudquotas.quotas.update` | Each capped project | [QuotaPreference patch](https://docs.cloud.google.com/docs/quotas/reference/rest/v1/projects.locations.quotaPreferences/patch) |
 
 Never granted: `billing.resourceAssociations.delete` or any role that unlinks billing (spec §5.3).
+
+## Backstage permissions (permission framework)
+
+Declared in `-common` (`gcpSpendPermissions`), registered with `coreServices.permissionsRegistry`, checked by the
+backend on every route (never only hidden in the UI). Grant them with the adopter's permission policy.
+
+| Permission | Action | Who | What it allows |
+|---|---|---|---|
+| `gcp.spend.project.read` | read | Every engineer | `GET /v1/projects` and `GET /v1/projects/:projectId`, limited to the projects gcp-core grants at `read` or higher; any other project answers 404 |
+| `gcp.spend.project.configure` | update | Project owners | Edit threshold, pacing and cap mode within policy (LOT-002), where gcp-core grants `configure` |
+| `gcp.spend.admin.manage` | update | FinOps | See every project the plugin knows, approve exceptions, triage alerts, export CSV |
+| `gcp.spend.superadmin.enforcement` | update | Platform owners | Switch live enforcement and the hard-cap safety policies (LOT-003) |
+
