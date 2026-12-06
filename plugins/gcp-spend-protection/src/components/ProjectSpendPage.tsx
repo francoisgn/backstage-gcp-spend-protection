@@ -5,7 +5,7 @@
  * caller's exception requests (issue #17). A 403 is explained; any other failure shows the error and a retry, never
  * stale rows (an empty or old list would be presented as the truth).
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
 import {
   EmptyState,
@@ -22,6 +22,7 @@ import {
   formatMoney,
   percentOfThreshold,
   ProjectFilters,
+  safeHref,
 } from './view';
 
 type Loaded = {
@@ -52,8 +53,11 @@ export function ProjectSpendPage() {
   const [editing, setEditing] = useState<string>();
 
   /** `quiet`: keep the current rows on screen while reloading (after a save); a failure still replaces them. */
+  // Only the latest load may set the state: an older one answering last would show stale rows.
+  const latest = useRef(0);
   const load = useCallback(
     async (quiet = false) => {
+      const seq = ++latest.current;
       if (!quiet) setState({ kind: 'loading' });
       try {
         const [settings, list, requests] = await Promise.all([
@@ -61,11 +65,13 @@ export function ProjectSpendPage() {
           api.listProjects(),
           api.listMyRequests(),
         ]);
+        if (seq !== latest.current) return;
         setState({
           kind: 'ready',
           data: { settings, projects: list.projects, requests },
         });
       } catch (e) {
+        if (seq !== latest.current) return;
         if (e instanceof GcpSpendApiError && e.status === 403) {
           setState({ kind: 'forbidden', message: e.message });
         } else {
@@ -294,8 +300,12 @@ function ProjectRow(props: {
       </td>
       <td>
         {sync &&
-          (sync.changeRequestUrl ? (
-            <a href={sync.changeRequestUrl} target="_blank" rel="noreferrer">
+          (safeHref(sync.changeRequestUrl) ? (
+            <a
+              href={safeHref(sync.changeRequestUrl)}
+              target="_blank"
+              rel="noreferrer"
+            >
               {sync.status}
             </a>
           ) : (

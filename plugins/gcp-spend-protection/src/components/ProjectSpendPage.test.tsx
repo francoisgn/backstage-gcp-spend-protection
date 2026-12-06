@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TestApiProvider } from '@backstage/frontend-test-utils';
 import {
@@ -264,5 +264,65 @@ describe('ProjectSpendPage', () => {
     );
     expect(api.listProjects).toHaveBeenCalledTimes(2);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('never renders a non-http change request link', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: jest.fn(async () => ({
+          periodKey: '2026-12',
+          projects: [
+            project({
+              budgetSync: {
+                status: 'AWAITING_MERGE',
+                lastError: null,
+                changeRequestUrl: ['javascript', 'alert(1)'].join(':'),
+              },
+            }),
+          ],
+        })),
+      }),
+    );
+    const row = await screen.findByRole('row', { name: /Demo A/ });
+    expect(within(row).queryByRole('link')).toBeNull();
+    expect(within(row).getByText('AWAITING_MERGE')).toBeInTheDocument();
+  });
+
+  it('keeps the newest load when an older one answers last (reload after a save, then Refresh)', async () => {
+    let releaseHeld: (v: unknown) => void = () => {};
+    const listProjects = jest
+      .fn()
+      .mockResolvedValueOnce({ periodKey: '2026-12', projects: [project()] })
+      .mockImplementationOnce(
+        () =>
+          new Promise(r => {
+            releaseHeld = r;
+          }),
+      )
+      .mockResolvedValueOnce({
+        periodKey: '2026-12',
+        projects: [project({ displayName: 'Newest' })],
+      });
+    renderPage(fakeApi({ listProjects }));
+    await userEvent.click(
+      within(await screen.findByRole('row', { name: /Demo A/ })).getByRole(
+        'button',
+        { name: /configure/i },
+      ),
+    );
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole('button', { name: /refresh/i }));
+    expect(
+      await screen.findByRole('row', { name: /Newest/ }),
+    ).toBeInTheDocument();
+    await act(async () => {
+      releaseHeld({
+        periodKey: '2026-12',
+        projects: [project({ displayName: 'Stale' })],
+      });
+    });
+    expect(screen.queryByRole('row', { name: /Stale/ })).toBeNull();
+    expect(screen.getByRole('row', { name: /Newest/ })).toBeInTheDocument();
   });
 });

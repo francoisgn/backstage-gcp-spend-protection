@@ -88,3 +88,16 @@ export function hardCapImpact(provider: string, amount: string): string {
       return `When the month-to-date spend reaches ${amount}, the enforcement provider ${provider} stops the project's workloads.${never}`;
   }
 }
+
+/** The URL when it is http(s), else undefined: a link from another system never runs script (`javascript:`, `data:`). */
+export function safeHref(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === 'https:' || u.protocol === 'http:'
+      ? u.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}

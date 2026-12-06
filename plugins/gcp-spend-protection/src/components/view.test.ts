@@ -4,6 +4,7 @@ import {
   formatMoney,
   guardrailMessage,
   hardCapImpact,
+  safeHref,
   percentOfThreshold,
 } from './view';
 import type { ProjectSpend } from '../api/types';
@@ -120,5 +121,19 @@ describe('view helpers', () => {
       expect(hardCapImpact(p, '€250.00')).toContain('€250.00');
       expect(hardCapImpact(p, '€250.00')).toMatch(/billing is never unlinked/i);
     }
+  });
+
+  it('links only to http(s) URLs (a change request URL comes from another system)', () => {
+    expect(safeHref('https://git.example.com/cr/1')).toBe(
+      'https://git.example.com/cr/1',
+    );
+    expect(safeHref('http://git.example.com/cr/1')).toBe(
+      'http://git.example.com/cr/1',
+    );
+    expect(safeHref(['javascript', 'alert(1)'].join(':'))).toBeUndefined();
+    expect(safeHref(' JavaScript:alert(1)')).toBeUndefined();
+    expect(safeHref('data:text/html,x')).toBeUndefined();
+    expect(safeHref('not a url')).toBeUndefined();
+    expect(safeHref(null)).toBeUndefined();
   });
 });
