@@ -152,7 +152,11 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       s.scheduleTask.mock.calls.map(([task]) => task.id).sort();
     const off = await startObserved({ gcpSpendProtection: {} });
     await off.backend.stop();
-    expect(ids(off.scheduler as any)).toEqual(['alert-resolve']);
+    expect(ids(off.scheduler as any)).toEqual([
+      'alert-resolve',
+      'budget-sync',
+      'spend-notify',
+    ]);
     const on = await startObserved({
       gcpSpendProtection: {
         billingExport: {
@@ -162,6 +166,41 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       },
     });
     await on.backend.stop();
-    expect(ids(on.scheduler as any)).toEqual(['alert-resolve', 'spend-scan']);
+    expect(ids(on.scheduler as any)).toEqual([
+      'alert-resolve',
+      'budget-sync',
+      'spend-notify',
+      'spend-scan',
+    ]);
+  });
+
+  it.each([
+    ['api', { clients: { mode: 'simulated' } }, 'gcpCore.clients.mode'],
+    [
+      'gitops',
+      { gitops: { provider: 'simulated' } },
+      'gcpCore.gitops.provider',
+    ],
+  ])(
+    'refuses to start writing budgets (%s mode, no shadow) to a simulated provider',
+    async (mutationMode, core, key) => {
+      await expect(
+        startObserved({
+          gcpCore: { shadowMode: false, ...core },
+          gcpSpendProtection: {
+            mode: 'active',
+            mutationMode,
+            gitops: { repository: 'platform/budgets' },
+          },
+        }),
+      ).rejects.toThrow(key);
+    },
+  );
+
+  it('starts in shadow mode on simulated providers (the default demo set-up)', async () => {
+    const { backend } = await startObserved({
+      gcpSpendProtection: { mode: 'shadow' },
+    });
+    await backend.stop();
   });
 });

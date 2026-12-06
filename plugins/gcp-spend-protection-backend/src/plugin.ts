@@ -5,6 +5,7 @@ import {
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceRef } from '@backstage/plugin-catalog-node';
 import {
+  createDatabaseAuditLog,
   createUserIdentityResolver,
   gcpCoreServiceRef,
 } from '@belayline/backstage-plugin-gcp-core-node';
@@ -22,7 +23,18 @@ import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
 import { createLockedTask } from './jobs/lockedTask';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
 import { createPushRouter } from './pubsub/pushRouter';
-import { applyMigrations } from './store/migrations';
+import { applyMigrations, AUDIT_TABLE } from './store/migrations';
+import { createOutboxStore } from './store/OutboxStore';
+import {
+  createGoogleBudgetsClient,
+  createSimulatedBudgetsClient,
+} from './budgets/budgetsClient';
+import { BUDGET_SYNC_JOB, runBudgetSync } from './budgets/budgetSyncJob';
+import { assertBudgetWritersAreReal } from './budgets/writerGuard';
+import {
+  runRequestNotifications,
+  SPEND_NOTIFY_JOB,
+} from './requests/notifyJob';
 import { createSpendStore } from './store/SpendStore';
 import { createTransactionalWrites } from './store/transactionalWrites';
 
@@ -80,6 +92,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           );
         }
         const config = read.configured ? read.config : undefined;
+        if (config) assertBudgetWritersAreReal(config, deps.gcpCore.settings);
+        const outbox = createOutboxStore(knex);
+        const audit = createDatabaseAuditLog({ knex, table: AUDIT_TABLE });
 
         deps.permissionsRegistry.addPermissions(gcpSpendPermissions);
 
@@ -165,6 +180,74 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 runAlertResolution({
                   store,
                   quietHours: config.alerts.quietHoursToResolve,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+        }
+
+        if (config) {
+          const gcpCore = deps.gcpCore;
+          const budgets =
+            gcpCore.settings.clientsMode === 'google'
+              ? createGoogleBudgetsClient({ http: gcpCore.http })
+              : createSimulatedBudgetsClient();
+          await deps.scheduler.scheduleTask({
+            id: BUDGET_SYNC_JOB,
+            frequency: { cron: config.budgetSync.scheduleCron },
+            timeout: { minutes: 10 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${BUDGET_SYNC_JOB}`,
+              logger,
+              run: () =>
+                runBudgetSync({
+                  store,
+                  outbox,
+                  budgets,
+                  gitops: gcpCore.gitops,
+                  audit,
+                  config,
+                  coreShadowMode: gcpCore.settings.shadowMode,
+                  lookupProject: async projectId => {
+                    try {
+                      return (await gcpCore.inventory.listProjects()).find(
+                        p => p.projectId === projectId,
+                      );
+                    } catch {
+                      logger.warn(
+                        `${BUDGET_SYNC_JOB}: gcp-core inventory unavailable; ${projectId} is scoped by its id`,
+                      );
+                      return undefined;
+                    }
+                  },
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+          const baseUrl = deps.config.getOptionalString('app.baseUrl');
+          await deps.scheduler.scheduleTask({
+            id: SPEND_NOTIFY_JOB,
+            frequency: { minutes: 5 },
+            timeout: { minutes: 5 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_NOTIFY_JOB}`,
+              logger,
+              run: () =>
+                runRequestNotifications({
+                  store,
+                  outbox,
+                  notifications: gcpCore.notifications,
+                  itsm: gcpCore.itsm,
+                  settings: config.notifications,
+                  link: baseUrl?.startsWith('https://')
+                    ? `${baseUrl.replace(/\/$/, '')}/gcp-spend`
+                    : undefined,
                   logger,
                   now: () => new Date(),
                 }),
