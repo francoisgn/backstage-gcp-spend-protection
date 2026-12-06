@@ -2,8 +2,27 @@ import {
   coreServices,
   createBackendPlugin,
 } from '@backstage/backend-plugin-api';
-import { GCP_SPEND_PROTECTION_PLUGIN_ID } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
+import { catalogServiceRef } from '@backstage/plugin-catalog-node';
+import {
+  createUserIdentityResolver,
+  gcpCoreServiceRef,
+  withAdvisoryLock,
+} from '@belayline/backstage-plugin-gcp-core-node';
+import {
+  DEFAULT_PACING_CONFIG,
+  GCP_SPEND_PROTECTION_CONFIG_ROOT,
+  GCP_SPEND_PROTECTION_PLUGIN_ID,
+  gcpSpendPermissions,
+  readSpendProtectionConfig,
+} from '@belayline/backstage-plugin-gcp-spend-protection-common';
 import Router from 'express-promise-router';
+import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
+import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
+import { createOidcVerifier } from './pubsub/oidcVerifier';
+import { createPushRouter } from './pubsub/pushRouter';
+import { applyMigrations } from './store/migrations';
+import { createSpendStore } from './store/SpendStore';
 
 /**
  * Backend plugin of gcp-spend-protection (New Backend System). Routes are mounted under
@@ -17,12 +36,136 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
     env.registerInit({
       deps: {
         httpRouter: coreServices.httpRouter,
+        httpAuth: coreServices.httpAuth,
+        auth: coreServices.auth,
+        userInfo: coreServices.userInfo,
+        permissions: coreServices.permissions,
+        permissionsRegistry: coreServices.permissionsRegistry,
+        database: coreServices.database,
+        scheduler: coreServices.scheduler,
+        config: coreServices.rootConfig,
+        logger: coreServices.logger,
+        catalog: catalogServiceRef,
+        gcpCore: gcpCoreServiceRef,
       },
-      async init({ httpRouter }) {
+      async init(deps) {
+        const { httpRouter, httpAuth, permissions, logger } = deps;
+        const knex = await deps.database.getClient();
+        await applyMigrations(knex);
+        const store = createSpendStore(knex);
+
+        const read = readSpendProtectionConfig(
+          deps.config.getOptional(GCP_SPEND_PROTECTION_CONFIG_ROOT),
+        );
+        if (read.configured) {
+          for (const issue of read.issues) {
+            logger.warn(
+              `Invalid ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.${issue.path}: ${issue.message}; the default applies`,
+            );
+          }
+        } else {
+          logger.info(
+            `No ${GCP_SPEND_PROTECTION_CONFIG_ROOT} configuration: read-only defaults, no job, no Pub/Sub endpoint`,
+          );
+        }
+        const config = read.configured ? read.config : undefined;
+
+        deps.permissionsRegistry.addPermissions(gcpSpendPermissions);
+
+        const identity = createUserIdentityResolver({
+          userInfo: deps.userInfo,
+          catalog: deps.catalog,
+          auth: deps.auth,
+        });
+        const access: RequestAccess = {
+          async identify(req) {
+            const credentials = await httpAuth.credentials(req, {
+              allow: ['user'],
+            });
+            const who = await identity.resolve(credentials);
+            return { email: who.email, groups: who.userGroups };
+          },
+          async isAllowed(req, permission) {
+            const credentials = await httpAuth.credentials(req, {
+              allow: ['user'],
+            });
+            const [decision] = await permissions.authorize([{ permission }], {
+              credentials,
+            });
+            return decision.result === AuthorizeResult.ALLOW;
+          },
+        };
+
         const router = Router();
         router.get('/v1/health', (_req, res) => {
           res.json({ status: 'ok' });
         });
+        router.use(
+          createProjectsRouter({
+            logger,
+            now: () => new Date(),
+            pacing: config?.pacing ?? DEFAULT_PACING_CONFIG,
+            access,
+            projects: deps.gcpCore.projects,
+            store,
+          }),
+        );
+
+        const pubsub = config?.pubsub;
+        if (pubsub?.enabled) {
+          if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {
+            router.use(
+              createPushRouter({
+                logger,
+                now: () => new Date(),
+                store,
+                verify: createOidcVerifier({
+                  audience: pubsub.expectedAudience,
+                  serviceAccountEmail: pubsub.expectedServiceAccount,
+                }),
+              }),
+            );
+            // Pub/Sub carries a Google-signed OIDC token, not a Backstage one; the router verifies it itself.
+            httpRouter.addAuthPolicy({
+              path: '/v1/pubsub/budget',
+              allow: 'unauthenticated',
+            });
+          } else {
+            logger.error(
+              `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.pubsub is enabled without expectedAudience and expectedServiceAccount: the budget push endpoint stays closed`,
+            );
+          }
+        }
+
+        if (config?.billingExport.enabled) {
+          await deps.scheduler.scheduleTask({
+            id: SPEND_SCAN_JOB,
+            frequency: { cron: config.billingExport.scanScheduleCron },
+            timeout: { minutes: 30 },
+            fn: async () => {
+              const outcome = await withAdvisoryLock(
+                knex,
+                `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_SCAN_JOB}`,
+                () =>
+                  runSpendScan({
+                    store,
+                    bigQuery: deps.gcpCore.clients.bigQuery,
+                    config,
+                    logger,
+                    now: () => new Date(),
+                  }),
+              );
+              if (!outcome.acquired) {
+                logger.info(
+                  `${SPEND_SCAN_JOB} skipped: another instance holds the lock`,
+                );
+              } else {
+                logger.info(`${SPEND_SCAN_JOB}: ${outcome.result.status}`);
+              }
+            },
+          });
+        }
+
         httpRouter.use(router);
         httpRouter.addAuthPolicy({
           path: '/v1/health',
