@@ -80,8 +80,15 @@ export interface OutboxStore {
     now: Date,
     limit: number,
   ): Promise<PendingRequestNotification[]>;
+  /**
+   * Records the outcome of a notification of `request` as it was read. False, and nothing written, when its
+   * requester changed it meanwhile (`created_at` moved): the newer version is notified on the next run.
+   */
   recordRequestNotification(
-    id: number,
+    request: Pick<
+      PendingRequestNotification,
+      'id' | 'createdAt' | 'notificationAttempts'
+    >,
     outcome: {
       /** Every configured channel is done: the request leaves the queue. */
       notified: boolean;
@@ -93,7 +100,7 @@ export interface OutboxStore {
       ticketUrl?: string | null;
     },
     now: Date,
-  ): Promise<void>;
+  ): Promise<boolean>;
 }
 
 const MINUTE = 60_000;
@@ -226,7 +233,7 @@ export function createOutboxStore(knex: Knex): OutboxStore {
           Boolean(r.itsm_ticket_key),
       }));
     },
-    async recordRequestNotification(id, outcome, now) {
+    async recordRequestNotification(request, outcome, now) {
       const patch: Record<string, unknown> = {};
       if (outcome.ticketKey !== undefined) {
         patch.itsm_ticket_key = outcome.ticketKey;
@@ -239,17 +246,20 @@ export function createOutboxStore(knex: Knex): OutboxStore {
       if (outcome.notified) {
         patch.notified_at = now;
       } else {
-        await knex('spend_threshold_requests')
-          .where({ id })
-          .increment('notification_attempts', 1);
-        const row = await knex('spend_threshold_requests')
-          .where({ id })
-          .first('notification_attempts');
+        const attempts = request.notificationAttempts + 1;
+        patch.notification_attempts = attempts;
         patch.notification_next_at = new Date(
-          now.getTime() + retryDelayMs(Number(row.notification_attempts)),
+          now.getTime() + retryDelayMs(attempts),
         );
       }
-      await knex('spend_threshold_requests').where({ id }).update(patch);
+      const n = await knex('spend_threshold_requests')
+        .where({
+          id: request.id,
+          created_at: request.createdAt,
+          status: 'PENDING',
+        })
+        .update(patch);
+      return n > 0;
     },
   };
 }

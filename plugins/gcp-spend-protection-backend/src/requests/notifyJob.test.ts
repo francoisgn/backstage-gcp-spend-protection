@@ -228,6 +228,44 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     },
   );
 
+  it('a request its requester changes during the run is not marked notified with the old amount; the new one is sent next run', async () => {
+    const { id } = await request();
+    const { base, notifications } = deps({
+      settings: { finopsRecipients: ['finops@example.com'], itsm: false },
+    });
+    const send = notifications.send.bind(notifications);
+    let changeOnce = true;
+    notifications.send = async m => {
+      if (changeOnce) {
+        changeOnce = false;
+        await store.createThresholdRequest({
+          projectId: 'demo-project-001',
+          requesterEmail: 'owner@example.com',
+          requestedThreshold: 20000,
+          requestedCapMode: 'SOFT',
+          requestedMarginPct: null,
+          justification: 'launch month, revised',
+          createdAt: at(0.5),
+        });
+      }
+      return send(m);
+    };
+    expect(await runRequestNotifications(base)).toMatchObject({
+      notified: 0,
+      failed: 0,
+    });
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.notified_at).toBeNull();
+    expect(Number(row.requested_threshold)).toBe(20000);
+    expect(
+      await runRequestNotifications({ ...base, now: () => at(2) }),
+    ).toMatchObject({ notified: 1 });
+    expect(notifications.outbox.map(m => m.text)).toEqual([
+      expect.stringContaining('9000'),
+      expect.stringContaining('20000'),
+    ]);
+  });
+
   it('without a recipient nor ITSM nothing can be sent: skipped, kept pending for when one is configured', async () => {
     const { id } = await request();
     const { base, notifications } = deps({

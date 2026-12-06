@@ -162,11 +162,13 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         projectId: 'demo-project-001',
         notificationAttempts: 0,
       });
-      await outbox.recordRequestNotification(
-        id,
-        { notified: false, ticketKey: 'SIM-1', ticketUrl: null },
-        T0,
-      );
+      expect(
+        await outbox.recordRequestNotification(
+          pending,
+          { notified: false, ticketKey: 'SIM-1', ticketUrl: null },
+          T0,
+        ),
+      ).toBe(true);
       expect(await outbox.pendingRequestNotifications(later(1), 10)).toEqual(
         [],
       );
@@ -175,7 +177,11 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         notificationAttempts: 1,
         ticketKey: 'SIM-1',
       });
-      await outbox.recordRequestNotification(id, { notified: true }, later(30));
+      await outbox.recordRequestNotification(
+        retry,
+        { notified: true },
+        later(30),
+      );
       expect(await outbox.pendingRequestNotifications(later(600), 10)).toEqual(
         [],
       );
@@ -214,15 +220,15 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         createdAt: T0,
       };
       const { id } = await spend.createThresholdRequest(input);
-      await outbox.recordRequestNotification(
-        id,
-        { notified: false, mailSent: true },
-        T0,
-      );
       const mine = async (at: Date) =>
         (await outbox.pendingRequestNotifications(at, 100)).find(
           r => r.id === id,
         );
+      await outbox.recordRequestNotification(
+        (await mine(T0))!,
+        { notified: false, mailSent: true },
+        T0,
+      );
       expect(await mine(later(30))).toMatchObject({ mailSent: true });
       await spend.createThresholdRequest({
         ...input,
@@ -230,6 +236,44 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         createdAt: later(40),
       });
       expect(await mine(later(40))).toMatchObject({ mailSent: false });
+    });
+
+    it('records nothing for a request its requester changed during the run (the result is for the older version)', async () => {
+      const spend = createSpendStore(knex);
+      const input = {
+        projectId: 'demo-project-006',
+        requesterEmail: 'owner@example.com',
+        requestedThreshold: 9000,
+        requestedCapMode: 'SOFT' as const,
+        requestedMarginPct: null,
+        justification: 'launch month',
+        createdAt: T0,
+      };
+      const { id } = await spend.createThresholdRequest(input);
+      const mine = async (at: Date) =>
+        (await outbox.pendingRequestNotifications(at, 100)).find(
+          r => r.id === id,
+        );
+      const read = (await mine(T0))!;
+      await spend.createThresholdRequest({
+        ...input,
+        requestedThreshold: 20000,
+        createdAt: later(1),
+      });
+      for (const outcome of [
+        { notified: true, mailSent: true, itsmRecorded: true },
+        { notified: false, mailSent: true },
+      ]) {
+        expect(
+          await outbox.recordRequestNotification(read, outcome, later(2)),
+        ).toBe(false);
+      }
+      expect(await mine(later(2))).toMatchObject({
+        requestedThreshold: 20000,
+        mailSent: false,
+        itsmRecorded: false,
+        notificationAttempts: 0,
+      });
     });
   });
 });

@@ -111,12 +111,18 @@ export async function runRequestNotifications(
         );
       }
       const complete = ok && done;
-      await deps.outbox.recordRequestNotification(
-        r.id,
+      const recorded = await deps.outbox.recordRequestNotification(
+        r,
         { notified: complete, mailSent, itsmRecorded, ticketKey, ticketUrl },
         deps.now(),
       );
-      if (complete) notified++;
+      if (!recorded) {
+        // Changed by its requester (or decided) during the run: the newer version is notified on the next run.
+        deps.logger.info(
+          `${SPEND_NOTIFY_JOB}: request ${r.id} changed during the run; its current version is notified next run`,
+        );
+        skipped++;
+      } else if (complete) notified++;
       else if (ok) skipped++;
       else failed++;
     }
