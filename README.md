@@ -53,8 +53,10 @@ Source: [docs/diagrams/architecture.json](docs/diagrams/architecture.json) (Exca
 | LOT-004 | M4 BI, CSV exports, OpenAPI, end-to-end tests and release docs | 🟢 ready | #27 |
 <!-- harness:end progress -->
 
-Open decision: [#38](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/38) (GitOps mode: a newer
-amount waits for the open change request, ADR 0006).
+Open decisions: [#38](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/38) (GitOps mode: a newer
+amount waits for the open change request, ADR 0006) and
+[#40](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/40) (a second requester gets 409 while
+another exception request is pending, ADR 0007).
 
 ## Quick start
 

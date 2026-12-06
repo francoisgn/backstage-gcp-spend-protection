@@ -19,5 +19,6 @@ in [docs/DECISIONS.md](../DECISIONS.md).
 | [0004](0004-dependency-and-upgrade-policy.md) | Dependency and upgrade policy | Accepted |
 | [0005](0005-detection-engines.md) | Detection engines: pure functions, and the points the spec leaves open | Accepted |
 | [0006](0006-gitops-open-change-request.md) | GitOps mode: a newer amount waits for the project's open change request | Proposed |
+| [0007](0007-pending-request-of-another-requester.md) | A pending exception request is updated only by its own requester (409 for another) | Proposed |
 
 The lot plan that implements these decisions is [`docs/LOTS.md`](../LOTS.md).
