@@ -258,6 +258,38 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       );
     });
 
+    it('a budget created but not recorded (store error) is found by display name on the retry, never created twice', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps();
+      let failOnce = true;
+      const flakyStore = {
+        ...store,
+        setBudgetResource: async (projectId: string, name: string) => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('connection terminated');
+          }
+          return store.setBudgetResource(projectId, name);
+        },
+      };
+      const first = await runBudgetSync({ ...base, store: flakyStore });
+      expect(first).toMatchObject({ failed: 1 });
+      expect(budgets.budgets.size).toBe(1);
+      await savePolicy('demo-project-001', 600, at(2));
+      const second = await runBudgetSync({
+        ...base,
+        store: flakyStore,
+        now: () => at(30),
+      });
+      expect(second).toMatchObject({ synced: 1, failed: 0 });
+      expect(budgets.calls.filter(c => c.startsWith('create'))).toHaveLength(1);
+      const [only] = [...budgets.budgets.values()];
+      expect(only.amount.specifiedAmount?.units).toBe('600');
+      expect(
+        (await store.getPolicy('demo-project-001'))?.budgetResourceName,
+      ).toBe(only.name);
+    });
+
     it('fails clearly without a billing account (config or gcp-core)', async () => {
       await savePolicy('demo-project-001', 500, T0);
       const { base, budgets } = deps({

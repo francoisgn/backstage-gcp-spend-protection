@@ -16,7 +16,7 @@ the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` holds 
 
 | Permission or role | Resource | Why | Source |
 |---|---|---|---|
-| `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update one budget per project; `roles/billing.costsManager` ("Manage budgets and view and export cost information") holds these without billing administration | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
+| `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update one budget per project (`list` finds, before a create, a budget of the project whose name an earlier run could not record); `roles/billing.costsManager` ("Manage budgets and view and export cost information") holds these without billing administration | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
 | `pubsub.topics.setIamPolicy` | The budget notification topic | Required by the Budgets API when `notificationsRule.pubsubTopic` is set | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
 
 In `mutationMode: gitops` none of these is needed by the plugin: the adopter's IaC pipeline applies the budgets

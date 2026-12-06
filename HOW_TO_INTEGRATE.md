@@ -118,7 +118,8 @@ merged or closed (ADR 0006, proposed, #38); the page shows the state and the lin
 - The `budget-sync` job runs on `budgetSync.scheduleCron` (default every 10 minutes, one instance at a time). In shadow
   mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
   `mutationMode: api` it creates or updates one budget per project (state `SYNCED`; a failure is retried with a
-  growing delay, 5 minutes up to 6 hours); with `mutationMode: gitops` it opens one change request (state
+  growing delay, 5 minutes up to 6 hours; before creating it looks for the project's budget by display name,
+  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated); with `mutationMode: gitops` it opens one change request (state
   `AWAITING_MERGE`, then `SYNCED` once merged). The backend refuses to start in `mode: active` with gcp-core shadow
   mode off while gcp-core's clients or GitOps provider are simulated (the error names the key).
 - `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency and environment guardrails;

@@ -6,7 +6,12 @@
  *   (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/create);
  * - patch: `PATCH https://billingbudgets.googleapis.com/v1/{budget.name=billingAccounts/*\/budgets/*}` with an optional
  *   `updateMask` (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/patch);
- * - get: `GET https://billingbudgets.googleapis.com/v1/{name=billingAccounts/*\/budgets/*}`.
+ * - get: `GET https://billingbudgets.googleapis.com/v1/{name=billingAccounts/*\/budgets/*}`;
+ * - list: `GET https://billingbudgets.googleapis.com/v1/{parent=billingAccounts/*}/budgets` with `scope`
+ *   ("Only project scope (in the format of "projects/project-id" or "projects/123") is supported"), `pageSize` ("The
+ *   default and maximum value are 100") and `pageToken`; the response holds `budgets[]` and `nextPageToken`
+ *   (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/list; discovery
+ *   document `https://billingbudgets.googleapis.com/$discovery/rest?version=v1`, revision 20261201, read 2026-12-06).
  * The budget's `etag` "validate[s] that the object is unchanged for a read-modify-write operation"; this client always
  * sends the etag it read. The HTTP status of an etag mismatch is not stated in the Budget reference: gcp-core maps 409 to
  * `CONFLICT`, which the budget-sync job retries once; any other error fails the project's sync and is retried later.
@@ -25,14 +30,34 @@ export interface BudgetsClient {
   ): Promise<CloudBillingBudget>;
   /** Patches the managed fields; `budget.name` and `budget.etag` are required. */
   patch(budget: CloudBillingBudget): Promise<CloudBillingBudget>;
+  /**
+   * The budget of the billing account that tracks `scope` (`projects/<id or number>`) and carries `displayName`, if
+   * any: a budget created by an earlier run whose name could not be recorded is adopted, never created twice.
+   */
+  findByDisplayName(
+    billingAccountId: string,
+    displayName: string,
+    scope: string,
+  ): Promise<CloudBillingBudget | undefined>;
 }
 
 const BASE = 'https://billingbudgets.googleapis.com/v1';
+/** The documented maximum page size of `budgets.list`. */
+const LIST_PAGE_SIZE = 100;
+/** Bounds a list walk (100 pages of 100 budgets); a billing account with more is refused rather than read forever. */
+const LIST_MAX_PAGES = 100;
 const BUDGET_NAME = /^billingAccounts\/[A-Za-z0-9-]+\/budgets\/[A-Za-z0-9_-]+$/;
 const ACCOUNT_ID = /^[A-Za-z0-9-]+$/;
 /** Fields this plugin manages; every other field of the budget is left as it is. */
 const UPDATE_MASK =
   'displayName,budgetFilter,amount,thresholdRules,notificationsRule';
+
+const checkAccount = (billingAccountId: string): string => {
+  if (!ACCOUNT_ID.test(billingAccountId)) {
+    throw new GcpCoreError('INVALID_REQUEST', 'not a billing account id');
+  }
+  return billingAccountId;
+};
 
 const checkName = (name: string | undefined): string => {
   if (!name || !BUDGET_NAME.test(name)) {
@@ -66,12 +91,9 @@ export function createGoogleBudgetsClient(options: {
       }
     },
     async create(billingAccountId, budget) {
-      if (!ACCOUNT_ID.test(billingAccountId)) {
-        throw new GcpCoreError('INVALID_REQUEST', 'not a billing account id');
-      }
       return http.request<CloudBillingBudget>({
         method: 'POST',
-        url: `${BASE}/billingAccounts/${billingAccountId}/budgets`,
+        url: `${BASE}/billingAccounts/${checkAccount(billingAccountId)}/budgets`,
         body: budget,
         target: 'billingbudgets',
         operation: 'budgets.create',
@@ -88,6 +110,35 @@ export function createGoogleBudgetsClient(options: {
         operation: 'budgets.patch',
         origin: 'JOB',
       });
+    },
+    async findByDisplayName(billingAccountId, displayName, scope) {
+      const url = `${BASE}/billingAccounts/${checkAccount(
+        billingAccountId,
+      )}/budgets`;
+      let pageToken: string | undefined;
+      for (let page = 0; page < LIST_MAX_PAGES; page++) {
+        const res = await http.request<{
+          budgets?: CloudBillingBudget[];
+          nextPageToken?: string;
+        }>({
+          method: 'GET',
+          url,
+          query: { scope, pageSize: LIST_PAGE_SIZE, pageToken },
+          target: 'billingbudgets',
+          operation: 'budgets.list',
+          origin: 'JOB',
+        });
+        const found = (res?.budgets ?? []).find(
+          b => b.displayName === displayName,
+        );
+        if (found) return found;
+        if (!res?.nextPageToken) return undefined;
+        pageToken = res.nextPageToken;
+      }
+      throw new GcpCoreError(
+        'UPSTREAM_UNAVAILABLE',
+        `more than ${LIST_MAX_PAGES * LIST_PAGE_SIZE} budgets track ${scope}`,
+      );
     },
   };
 }
@@ -125,6 +176,17 @@ export function createSimulatedBudgetsClient(): BudgetsClient & {
       const stored = { ...copy(budget), name, etag: `sim-etag-${++etags}` };
       budgets.set(name, stored);
       return copy(stored);
+    },
+    async findByDisplayName(billingAccountId, displayName, scope) {
+      calls.push(`list ${billingAccountId}`);
+      const prefix = `billingAccounts/${checkAccount(billingAccountId)}/`;
+      const found = [...budgets.values()].find(
+        b =>
+          b.name!.startsWith(prefix) &&
+          b.displayName === displayName &&
+          b.budgetFilter.projects.includes(scope),
+      );
+      return found ? copy(found) : undefined;
     },
     async patch(budget) {
       const name = checkName(budget.name);

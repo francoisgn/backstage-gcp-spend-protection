@@ -190,31 +190,42 @@ async function syncApi(
     audit: deps.audit,
     details,
     write: async () => {
-      const name = policy.budgetResourceName;
-      const current = name ? await deps.budgets.get(name) : undefined;
+      const known = policy.budgetResourceName;
+      let current = known ? await deps.budgets.get(known) : undefined;
       if (!current) {
-        if (name) details.recreated = true; // deleted outside the plugin
-        const created = await deps.budgets.create(billingAccountId, desired);
-        details.budget = created.name;
-        await deps.store.setBudgetResource(target.projectId, created.name!);
-        return created.name;
+        // A budget created by an earlier run whose name could not be recorded is adopted, never created twice.
+        current = await deps.budgets.findByDisplayName(
+          billingAccountId,
+          desired.displayName,
+          desired.budgetFilter.projects[0],
+        );
+        if (current) {
+          details.adopted = true;
+        } else {
+          if (known) details.recreated = true; // deleted outside the plugin
+          current = await deps.budgets.create(billingAccountId, desired);
+        }
+        details.budget = current.name;
+        await deps.store.setBudgetResource(target.projectId, current.name!);
+        if (!details.adopted) return current.name;
       }
+      const name = current.name ?? known!;
       if (!budgetNeedsUpdate(desired, current)) return current.name;
       try {
         await deps.budgets.patch({
           ...desired,
-          name: name!,
+          name,
           etag: current.etag,
         });
       } catch (e) {
         if (!(e instanceof GcpCoreError && e.code === 'CONFLICT')) throw e;
         // Changed between our read and our write: read again, retry once.
-        const fresh = await deps.budgets.get(name!);
+        const fresh = await deps.budgets.get(name);
         if (!fresh) throw e;
         try {
           await deps.budgets.patch({
             ...desired,
-            name: name!,
+            name,
             etag: fresh.etag,
           });
         } catch (again) {

@@ -76,6 +76,45 @@ describe('createGoogleBudgetsClient (shapes from the Budget API v1 REST referenc
     expect(await createGoogleBudgetsClient({ http }).get(name)).toBeUndefined();
   });
 
+  it('finds a budget by display name, listing the project scope page by page (100 a page)', async () => {
+    const other = { ...desired, displayName: 'someone else', name: 'n0' };
+    const mine = {
+      ...desired,
+      name: `billingAccounts/${ACCOUNT}/budgets/b2`,
+      etag: 'e2',
+    };
+    const { http, calls } = recordingHttp(req =>
+      req.query.pageToken
+        ? { budgets: [mine] }
+        : { budgets: [other], nextPageToken: 'p2' },
+    );
+    const found = await createGoogleBudgetsClient({ http }).findByDisplayName(
+      ACCOUNT,
+      desired.displayName,
+      'projects/demo-project-001',
+    );
+    expect(found?.name).toBe(mine.name);
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: `${BASE}/billingAccounts/${ACCOUNT}/budgets`,
+      query: { scope: 'projects/demo-project-001', pageSize: 100 },
+      operation: 'budgets.list',
+      origin: 'JOB',
+    });
+    expect(calls[1].query.pageToken).toBe('p2');
+  });
+
+  it('answers undefined when no budget of the scope has the display name', async () => {
+    const { http } = recordingHttp(() => ({}));
+    expect(
+      await createGoogleBudgetsClient({ http }).findByDisplayName(
+        ACCOUNT,
+        desired.displayName,
+        'projects/demo-project-001',
+      ),
+    ).toBeUndefined();
+  });
+
   it('refuses a resource name that is not billingAccounts/<id>/budgets/<id>', async () => {
     const { http, calls } = recordingHttp(() => ({}));
     await expect(
@@ -95,6 +134,20 @@ describe('createSimulatedBudgetsClient', () => {
     await expect(
       sim.patch({ ...read, displayName: 'x' }),
     ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(
+      (await sim.findByDisplayName(
+        ACCOUNT,
+        desired.displayName,
+        'projects/demo-project-001',
+      ))!.name,
+    ).toBe(created.name);
+    expect(
+      await sim.findByDisplayName(
+        '111111-111111-111111',
+        desired.displayName,
+        'projects/demo-project-001',
+      ),
+    ).toBeUndefined();
     sim.remove(created.name!);
     expect(await sim.get(created.name!)).toBeUndefined();
   });
