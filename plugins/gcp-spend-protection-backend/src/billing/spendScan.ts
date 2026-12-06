@@ -74,14 +74,16 @@ export async function runSpendScan(
       location: config.billingExport.location,
       maxBytesBilled: config.billingExport.maxBytesBilled,
     });
-    const [dailyRows, hourlyRows, freshRows] = await Promise.all([
+    const [dailyRows, hourlyRows, freshRows, serviceRows] = await Promise.all([
       deps.bigQuery.query<Record<string, unknown>>(q.daily),
       deps.bigQuery.query<Record<string, unknown>>(q.hourly),
       deps.bigQuery.query<Record<string, unknown>>(q.freshness),
+      deps.bigQuery.query<Record<string, unknown>>(q.services),
     ]);
     for (const [name, rows] of [
       ['daily', dailyRows],
       ['hourly', hourlyRows],
+      ['services', serviceRows],
     ] as const) {
       if (rows.length > MAX_RESULT_ROWS) {
         throw new GcpCoreError(
@@ -102,6 +104,24 @@ export async function runSpendScan(
     }));
     await store.upsertDailyCosts(daily);
     await store.upsertHourlyCosts(hourly);
+    // Month-to-date top services, stored as today's snapshot (sku_id '*' = the whole service).
+    const scanDate = new Date(Math.floor(now.getTime() / DAY) * DAY)
+      .toISOString()
+      .slice(0, 10);
+    await store.upsertTopSkus(
+      serviceRows.map(r => ({
+        projectId: String(r.project_id),
+        usageDate: scanDate,
+        serviceId: String(r.service_id),
+        skuId: '*',
+        serviceDescription:
+          r.service_description === null || r.service_description === undefined
+            ? null
+            : String(r.service_description),
+        skuDescription: null,
+        netCost: toNumber(r.net_cost),
+      })),
+    );
 
     const policies = new Map(
       (await store.listPolicies()).map(p => [p.projectId, p]),

@@ -1,6 +1,6 @@
 /**
  * Simulated billing export for the dev app and tests (SUITE.md §5 "Simulators"): handlers for gcp-core's
- * `createSimulatedBigQueryReader` that answer the three queries of `queries.ts` from the seeded cost simulator.
+ * `createSimulatedBigQueryReader` that answer the four queries of `queries.ts` from the seeded cost simulator.
  */
 import type { BigQueryParam } from '@belayline/backstage-plugin-gcp-core-node';
 import {
@@ -36,7 +36,30 @@ export function simulatedBillingExportHandlers(options: {
   const from = (params: Record<string, BigQueryParam>) =>
     params.from instanceof Date ? params.from.getTime() : 0;
 
+  // Month-to-date cost split over three fixed demo services (ids and names are placeholders).
+  const SERVICES = [
+    { id: 'SIM-SERVICE-A', description: 'Simulated service A', share: 0.6 },
+    { id: 'SIM-SERVICE-B', description: 'Simulated service B', share: 0.3 },
+    { id: 'SIM-SERVICE-C', description: 'Simulated service C', share: 0.1 },
+  ];
+
   return [
+    {
+      match: /service_rank/,
+      rows: params =>
+        sims.flatMap(sim => {
+          const since = from(params);
+          const mtd = sim.hourly
+            .filter(h => h.hourStart.getTime() >= since)
+            .reduce((s, h) => s + h.netCost, 0);
+          return SERVICES.map(svc => ({
+            project_id: sim.projectId,
+            service_id: svc.id,
+            service_description: svc.description,
+            net_cost: mtd * svc.share,
+          }));
+        }),
+    },
     {
       match: /MAX\(export_time\)/,
       rows: () => [

@@ -1,7 +1,8 @@
 /**
  * BigQuery queries on the standard usage cost export (ADR 0002). Columns per
  * https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables/standard-usage (read 2026-12-06):
- * `cost`, repeated `credits` (`amount`), `usage_start_time` (hourly windows), `project.id`, `export_time`.
+ * `cost`, repeated `credits` (`amount`), `usage_start_time` (hourly windows), `project.id`, `export_time`,
+ * `service.id` ("The ID of the service that the usage is associated with") and `service.description`.
  * Net cost = cost + sum of credit amounts, as in the official example queries (credits are shown as negative
  * amounts there). The table name comes from configuration only and is validated: identifiers cannot be bound.
  */
@@ -31,6 +32,8 @@ export interface CostQueries {
   daily: BigQueryQuery;
   hourly: BigQueryQuery;
   freshness: BigQueryQuery;
+  /** Month-to-date net cost by service, top 3 per project (spec §4.1 "Top 3 Services/SKUs"). */
+  services: BigQueryQuery;
 }
 
 export function buildCostQueries(options: {
@@ -80,6 +83,19 @@ FROM ${table}
 WHERE usage_start_time >= @from AND project.id IS NOT NULL
 GROUP BY project_id, hour_start`,
       params: { from: hourlyFrom },
+    },
+    services: {
+      ...common,
+      sql: `SELECT project_id, service_id, service_description, net_cost FROM (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY net_cost DESC) AS service_rank FROM (
+    SELECT project.id AS project_id, service.id AS service_id, ANY_VALUE(service.description) AS service_description, ${NET_COST} AS net_cost
+    FROM ${table}
+    WHERE usage_start_time >= @from AND project.id IS NOT NULL
+    GROUP BY project_id, service_id
+  )
+)
+WHERE service_rank <= 3`,
+      params: { from: new Date(monthStart) },
     },
     freshness: {
       ...common,

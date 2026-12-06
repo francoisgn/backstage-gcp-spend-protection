@@ -147,6 +147,15 @@ export interface SpendStore {
       netCost: number;
     }>,
   ): Promise<void>;
+  /** Per project, the services of the latest top-services snapshot, by net cost (highest first). */
+  topServices(
+    projectIds: string[],
+  ): Promise<
+    Record<
+      string,
+      Array<{ serviceId: string; description: string | null; netCost: number }>
+    >
+  >;
   dailyCosts(
     projectId: string,
     fromDate: string,
@@ -556,6 +565,42 @@ export function createSpendStore(knex: Knex): SpendStore {
         )
         .onConflict(['project_id', 'usage_date', 'service_id', 'sku_id'])
         .merge(['net_cost', 'service_description', 'sku_description']);
+    },
+    async topServices(projectIds) {
+      if (projectIds.length === 0) return {};
+      const rows = await knex('spend_top_skus as t')
+        .whereIn('t.project_id', projectIds)
+        .andWhere('t.sku_id', '*')
+        .andWhere(
+          't.usage_date',
+          knex('spend_top_skus as l')
+            .max('l.usage_date')
+            .whereRaw('l.project_id = t.project_id')
+            .andWhere('l.sku_id', '*'),
+        )
+        .orderBy([
+          { column: 't.project_id' },
+          { column: 't.net_cost', order: 'desc' },
+        ]);
+      const out: Record<
+        string,
+        Array<{
+          serviceId: string;
+          description: string | null;
+          netCost: number;
+        }>
+      > = {};
+      for (const r of rows) {
+        const list = (out[r.project_id] ??= []);
+        if (list.length < 3) {
+          list.push({
+            serviceId: r.service_id,
+            description: r.service_description ?? null,
+            netCost: num(r.net_cost),
+          });
+        }
+      }
+      return out;
     },
     async dailyCosts(projectId, fromDate, toDate) {
       const rows = await knex('spend_cost_daily')

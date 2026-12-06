@@ -96,6 +96,12 @@ describeWithPostgres(
           .filter(a => a.projectId === id)
           .map(a => `${a.signalType}:${a.severity}`);
       expect(by('demo-normal')).toEqual([]);
+      const top = await store.topServices(['demo-normal']);
+      expect(top['demo-normal'].map(t => t.serviceId)).toEqual([
+        'SIM-SERVICE-A',
+        'SIM-SERVICE-B',
+        'SIM-SERVICE-C',
+      ]);
       // 1.6x the even share on day 20 of 30: over the budget already, so CRITICAL (ADR 0005 indicator)
       expect(by('demo-pacing')).toContain('PACING:CRITICAL');
       expect(by('demo-pacing').some(s => s.startsWith('GROWTH:CRITICAL'))).toBe(
@@ -201,9 +207,11 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
       hour_start: string;
       net_cost: number;
     }> = [],
+    services: Array<Record<string, unknown>> = [],
   ) =>
     createSimulatedBigQueryReader([
       { match: /MAX\(export_time\)/, rows: () => [] },
+      { match: /service_rank/, rows: () => services },
       { match: /DATE\(usage_start_time\)/, rows: () => daily },
       { match: /TIMESTAMP_TRUNC/, rows: () => hourly },
     ]);
@@ -310,5 +318,34 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
     });
     const runs = await knex('spend_job_runs').orderBy('id', 'desc').first();
     expect(JSON.stringify(runs)).not.toContain('example.com');
+  });
+
+  it('caches the top 3 services of each project, read back as the latest scan', async () => {
+    await scan(
+      reader(
+        [],
+        [],
+        [
+          {
+            project_id: 'demo-normal',
+            service_id: 'A1',
+            service_description: 'Compute Engine',
+            net_cost: 30,
+          },
+          {
+            project_id: 'demo-normal',
+            service_id: 'B2',
+            service_description: 'BigQuery',
+            net_cost: 70,
+          },
+        ],
+      ),
+    );
+    expect(await store.topServices(['demo-normal', 'demo-pacing'])).toEqual({
+      'demo-normal': [
+        { serviceId: 'B2', description: 'BigQuery', netCost: 70 },
+        { serviceId: 'A1', description: 'Compute Engine', netCost: 30 },
+      ],
+    });
   });
 });

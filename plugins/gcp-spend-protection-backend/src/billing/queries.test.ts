@@ -87,3 +87,30 @@ describe('buildCostQueries safety caps', () => {
     }
   });
 });
+
+describe('buildCostQueries: top services', () => {
+  const q = buildCostQueries({
+    table: 'billing-project.billing_ds.export_v1',
+    now: new Date('2026-11-20T10:30:00Z'),
+    baselineDays: 28,
+    maxBytesBilled: 1000,
+  });
+
+  it('ranks each project’s month-to-date net cost by service.id and keeps the top 3', () => {
+    expect(q.services.sql).toContain('service.id AS service_id');
+    expect(q.services.sql).toContain(
+      'ANY_VALUE(service.description) AS service_description',
+    );
+    expect(q.services.sql).toContain(
+      'ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY net_cost DESC)',
+    );
+    expect(q.services.sql).toContain('WHERE service_rank <= 3');
+    expect(q.services.params).toEqual({
+      from: new Date('2026-11-01T00:00:00Z'),
+    });
+    expect(q.services).toMatchObject({
+      maxRows: 100_001,
+      maximumBytesBilled: '1000',
+    });
+  });
+});
