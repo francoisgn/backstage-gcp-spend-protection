@@ -286,6 +286,33 @@ describe('readSpendProtectionConfig', () => {
       expect(r.issues[0].fatal).toBeFalsy();
     });
 
+    it.each([
+      ['mode', { mode: 'actve' }],
+      ['mutationMode', { mutationMode: 'git' }],
+      ['pacing.mode', { pacing: { mode: 'monthly' } }],
+      ['enforcement.defaultProvider', { enforcement: { defaultProvider: 'unlink' } }],
+      [
+        'environments.env-a.allowedCapModes',
+        {
+          environments: {
+            'env-a': { maxSelfServiceThreshold: 5, allowedCapModes: 'hard' },
+          },
+        },
+      ],
+    ])(
+      'refuses to start on an unknown %s value, never a silent default',
+      (path, raw) => {
+        const r = readSpendProtectionConfig(raw);
+        if (!r.configured) throw new Error();
+        expect(r.issues).toContainEqual(
+          expect.objectContaining({
+            path: `gcpSpendProtection.${path}`,
+            fatal: true,
+          }),
+        );
+      },
+    );
+
     it('keeps an out-of-range value non-fatal: default and warning', () => {
       const r = readSpendProtectionConfig({ pacing: { multiplier: '-1' } });
       if (!r.configured) throw new Error();

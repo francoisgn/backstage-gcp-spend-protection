@@ -80,10 +80,11 @@ Backstage backend's service account. Enforcement roles are granted only if a har
    the company's permission policy. **Stop and ask** who gets `gcp.spend.admin.manage`.
 3. Copy the keys you need from `templates/app-config.example.yaml` into the company's `app-config.yaml`; keep
    `mode: shadow`; read ids from environment variables.
-   Booleans and numbers may come from environment variables as text: `"true"`/`"false"` and decimal strings are
-   accepted; any other value of a boolean or number key (`yes`, `TRUE`, `1,5`, an empty string) stops the backend at
-   start with the key path, so a typo never switches a safeguard to its default. A well-typed value out of range is
-   logged by path and replaced by its default.
+   Booleans and numbers may come from environment variables as text: `"true"`/`"false"` in any case and decimal
+   strings are accepted (gcp-core `configBoolean`/`configNumber`); any other value of a boolean or number key (`yes`,
+   `1`, `1,5`, an empty string), and an unknown value of a fixed list (`mode`, `mutationMode`, `pacing.mode`,
+   `allowedCapModes`, `enforcement.defaultProvider`), stops the backend at start with the key path, so a typo never
+   switches a safeguard to a default. A well-typed value out of range is logged by path and replaced by its default.
 
 ## Phase 5. CI jobs (GitOps mode only)
 

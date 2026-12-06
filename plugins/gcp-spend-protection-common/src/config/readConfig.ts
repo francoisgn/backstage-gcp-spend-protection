@@ -67,7 +67,7 @@ export interface ConfigIssue {
   /** Full key path, e.g. `gcpSpendProtection.pacing.multiplier`. */
   path: string;
   message: string;
-  /** A boolean or number key with a malformed value: the backend refuses to start. */
+  /** A malformed boolean or number, or an unknown enum value: the backend refuses to start. */
   fatal?: boolean;
 }
 
@@ -277,13 +277,18 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       // The message names the expectation, never the received value (no secret in logs).
       // A present but malformed boolean or number is fatal; an absent required one is an ordinary issue.
       const expected = String((i as { expected?: unknown }).expected);
-      const fatal =
-        i.code === 'invalid_type' &&
-        expected in STRICT_TYPE_MESSAGE &&
-        valueAt(input, i.path) !== undefined;
+      const present = valueAt(input, i.path) !== undefined;
+      const badType =
+        i.code === 'invalid_type' && expected in STRICT_TYPE_MESSAGE && present;
+      // An unknown enum value (mode, cap modes, provider…) never falls back to a default: it could be the permissive one.
+      const badEnum = i.code === 'invalid_value' && present;
+      const fatal = badType || badEnum;
+      let message = issueMessage(i);
+      if (badType) message = STRICT_TYPE_MESSAGE[expected];
+      else if (badEnum) message = 'is not one of the allowed values';
       issues.push({
         path,
-        message: fatal ? STRICT_TYPE_MESSAGE[expected] : issueMessage(i),
+        message,
         ...(fatal ? { fatal: true } : {}),
       });
     }
