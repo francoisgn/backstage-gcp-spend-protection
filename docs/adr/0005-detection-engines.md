@@ -1,6 +1,6 @@
 # 0005 — Detection engines: pure functions, and the points the spec leaves open
 
-**Status:** Proposed — 2026-12-06 (clarifications of spec §4–§5, listed in docs/DECISIONS.md as proposed)
+**Status:** Accepted — 2026-12-06 (operator, session of 2026-12-06; docs/DECISIONS.md `engines.open-points`, #34)
 
 ## Context
 

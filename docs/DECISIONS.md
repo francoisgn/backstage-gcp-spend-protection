@@ -17,6 +17,10 @@ bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-06 | `deps.audit-resolutions` | G5: targeted root `resolutions` to the fixed versions of `tar`, `ws` (>= 8.23.0) and `websocket-driver` (>= 0.8.3; `^0.8.2` until 0.8.3 clears the 7-day `npmMinimalAgeGate` on 2026-12-08), identical in every suite repository, removed at the next Backstage bump (#35, suite issue gcp-core #26). | Operator, session of 2026-12-06 | in force |
+| 2026-12-06 | `engines.open-points` | ADR 0005 accepted: pacing in UTC calendar months, the pacing indicator mapping, the `baselineFloor` and `infoGrowthFactor` keys, a signal after RESOLVED opens a new alert, `allowedCapModes` with `hard_admin_only` (#34). | Operator, session of 2026-12-06 | in force |
+| 2026-12-06 | `enforcement.cloud-run-zero` | Cloud Run is capped with manual scaling to 0 instances, not `maxScale=0` (max instances starts at 1); ADR 0003 (#33). | Operator, session of 2026-12-06 | in force |
+| 2026-12-06 | `enforcement.native-cap-scope` | Option 1: each configured eligible service gets a native cap budget of the full hard-cap amount (an upper bound per service, not a project total), stated in the impact warning; ADR 0003 (#32). | Operator, session of 2026-12-06 | in force |
 | 2026-12-06 | `upstream.issues` | Q8: forks and adopters report upstream first; `Upstream issues: ask` (the agent drafts, the owner approves). | Operator, session of 2026-12-06 (SUITE.md §7) | in force |
 | 2026-12-06 | `adopter.kit` | D12: the repository ships `HOW_TO_INTEGRATE.md`, `templates/` (config, wiring, Terraform IAM, GitLab and GitHub CI) and `docs/iam-permissions.md` as a public contract, Jira Data Center and Cloud, GitLab and GitHub. | Operator, session of 2026-12-06 (SUITE.md §6) | in force |
 | 2026-12-06 | `npm.publication` | D5: until npm publication, gcp-core packages are consumed as a Yarn git dependency pinned to a commit; a bump is a normal PR. | Operator, session of 2026-12-06 (SUITE.md §2) | in force |
@@ -31,6 +35,4 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
-- 2026-12-06 · `enforcement.native-cap-scope` · A native spend cap covers one project and one service, the spec's threshold a whole project: each configured eligible service gets a cap budget of the full hard-cap amount; ADR 0003. Source: Agent proposal, 2026-12-06. Status: proposed.
-- 2026-12-06 · `enforcement.cloud-run-zero` · Cloud Run is capped with manual scaling to 0 instances, not `maxScale=0` (max instances starts at 1); ADR 0003. Source: Agent proposal, 2026-12-06. Status: proposed.
-- 2026-12-06 · `engines.open-points` · Pacing in UTC calendar months, pacing indicator mapping, `baselineFloor` and `infoGrowthFactor` keys, a signal after RESOLVED opens a new alert, `allowedCapModes` with `hard_admin_only`; ADR 0005. Source: Agent proposal, 2026-12-06. Status: proposed.
+None open.

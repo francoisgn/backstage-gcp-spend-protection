@@ -1,6 +1,6 @@
 # 0003 — Reversible enforcement providers: native spend caps, workload stop, quota override; never unlink billing
 
-**Status:** Proposed — 2026-12-06 (two points need an operator decision, see "Open questions")
+**Status:** Accepted — 2026-12-06 (operator, session of 2026-12-06: both open questions decided, see "Open questions"; #32, #33)
 
 ## Context
 
@@ -48,14 +48,15 @@ Facts (official documentation, read 2026-12-06):
 - `dry-run`: logs and notifies only.
 - **Billing account unlinking is never implemented** (spec §5.3, explicit safety rule).
 
-## Open questions (operator decision, issue `status: needs-decision`)
+## Open questions (decided by the operator on 2026-12-06)
 
 1. **Per-service native caps vs a project-total threshold.** A native cap covers one service, the spec's threshold
    covers the whole project. Proposed: each configured eligible service gets a cap budget of the full hard-cap amount
    (an upper bound per service, not a project total), with the gap stated in the impact warning. Alternatives: split
    the amount across services by recent share, or reserve the native provider for single-service projects.
+   **Decided (#32): option 1**, the full amount per eligible service, with the impact warning.
 2. **Cloud Run "scale to 0"** is a deviation from the spec text (`maxScale=0` is not accepted): manual scaling with 0
-   instances, which disables the service, is proposed.
+   instances, which disables the service, is proposed. **Decided (#33): manual scaling to 0.**
 
 ## Consequences
 
