@@ -1,0 +1,215 @@
+/**
+ * Work that leaves the database and must survive a provider outage (issues #15, #16, #17): the budget-sync queue and
+ * the FinOps notification of exception requests. Both are retried with a growing delay; nothing is lost when Google,
+ * the Git host or the mail provider is down.
+ */
+import type { GitOpsChangeRequestRef } from '@belayline/backstage-plugin-gcp-core-common';
+import { Knex } from 'knex';
+
+export type BudgetSyncStatus =
+  | 'PENDING'
+  | 'SYNCED'
+  | 'FAILED'
+  | 'SHADOW'
+  | 'AWAITING_MERGE';
+
+export interface BudgetSyncState {
+  projectId: string;
+  status: BudgetSyncStatus;
+  /** Time of the save this row stands for: a result for an older save is discarded. */
+  requestedAt: Date;
+  attempts: number;
+  lastError: string | null;
+  changeRequest: GitOpsChangeRequestRef | null;
+  syncedAt: Date | null;
+  updatedAt: Date;
+}
+
+export type BudgetSyncOutcome =
+  | { status: 'SYNCED' | 'SHADOW' }
+  | { status: 'FAILED'; error: string }
+  | { status: 'AWAITING_MERGE'; changeRequest: GitOpsChangeRequestRef }
+  /** Nothing to do this run (e.g. the GitOps provider is down): retried later, the attempt is counted. */
+  | { status: 'PENDING'; error: string };
+
+export interface PendingRequestNotification {
+  id: number;
+  projectId: string;
+  requesterEmail: string;
+  requestedThreshold: number;
+  requestedCapMode: string;
+  justification: string;
+  createdAt: Date;
+  notificationAttempts: number;
+  ticketKey: string | null;
+  ticketUrl: string | null;
+}
+
+export interface OutboxStore {
+  /** Marks the project's budget as to be synced, for the save made at `at` (the latest save wins). */
+  queueBudgetSync(projectId: string, at: Date): Promise<void>;
+  dueBudgetSyncs(
+    now: Date,
+    limit: number,
+    options?: { includeShadow?: boolean },
+  ): Promise<BudgetSyncState[]>;
+  /** Records the outcome of `due`; false (and nothing written) when the project was saved again in the meantime. */
+  finishBudgetSync(
+    due: Pick<BudgetSyncState, 'projectId' | 'requestedAt' | 'attempts'>,
+    outcome: BudgetSyncOutcome,
+    now: Date,
+  ): Promise<boolean>;
+  budgetSyncStates(projectIds: string[]): Promise<BudgetSyncState[]>;
+  pendingRequestNotifications(
+    now: Date,
+    limit: number,
+  ): Promise<PendingRequestNotification[]>;
+  recordRequestNotification(
+    id: number,
+    outcome: {
+      notified: boolean;
+      ticketKey?: string | null;
+      ticketUrl?: string | null;
+    },
+    now: Date,
+  ): Promise<void>;
+}
+
+const MINUTE = 60_000;
+/** 5 min, 10, 20… capped at 6 h. */
+export const retryDelayMs = (attempts: number) =>
+  Math.min(5 * MINUTE * 2 ** Math.max(0, attempts - 1), 6 * 60 * MINUTE);
+/** How often an open GitOps change request is polled. */
+export const MERGE_POLL_MS = 10 * MINUTE;
+
+const toState = (r: any): BudgetSyncState => ({
+  projectId: r.project_id,
+  status: r.status,
+  requestedAt: new Date(r.requested_at),
+  attempts: Number(r.attempts),
+  lastError: r.last_error ?? null,
+  changeRequest: r.change_request_json ?? null,
+  syncedAt: r.synced_at ? new Date(r.synced_at) : null,
+  updatedAt: new Date(r.updated_at),
+});
+
+export function createOutboxStore(knex: Knex): OutboxStore {
+  return {
+    async queueBudgetSync(projectId, at) {
+      await knex('spend_budget_sync')
+        .insert({
+          project_id: projectId,
+          status: 'PENDING',
+          requested_at: at,
+          attempts: 0,
+          next_attempt_at: at,
+          last_error: null,
+          updated_at: at,
+        })
+        .onConflict('project_id')
+        .merge([
+          'status',
+          'requested_at',
+          'attempts',
+          'next_attempt_at',
+          'last_error',
+          'updated_at',
+        ]);
+    },
+    async dueBudgetSyncs(now, limit, options = {}) {
+      const statuses = ['PENDING', 'FAILED', 'AWAITING_MERGE'];
+      if (options.includeShadow) statuses.push('SHADOW');
+      const rows = await knex('spend_budget_sync')
+        .whereIn('status', statuses)
+        .andWhere('next_attempt_at', '<=', now)
+        .orderBy('next_attempt_at')
+        .limit(limit);
+      return rows.map(toState);
+    },
+    async finishBudgetSync(due, outcome, now) {
+      const attempts =
+        outcome.status === 'FAILED' || outcome.status === 'PENDING'
+          ? due.attempts + 1
+          : 0;
+      let next = now;
+      if (outcome.status === 'FAILED' || outcome.status === 'PENDING') {
+        next = new Date(now.getTime() + retryDelayMs(attempts));
+      } else if (outcome.status === 'AWAITING_MERGE') {
+        next = new Date(now.getTime() + MERGE_POLL_MS);
+      }
+      const patch: Record<string, unknown> = {
+        status: outcome.status,
+        attempts,
+        next_attempt_at: next,
+        last_error: 'error' in outcome ? outcome.error : null,
+        updated_at: now,
+      };
+      if (outcome.status === 'AWAITING_MERGE') {
+        patch.change_request_json = JSON.stringify(outcome.changeRequest);
+      }
+      if (outcome.status === 'SYNCED') {
+        patch.synced_at = now;
+        patch.change_request_json = null;
+      }
+      const n = await knex('spend_budget_sync')
+        .where({ project_id: due.projectId, requested_at: due.requestedAt })
+        .update(patch);
+      return n > 0;
+    },
+    async budgetSyncStates(projectIds) {
+      if (projectIds.length === 0) return [];
+      const rows = await knex('spend_budget_sync').whereIn(
+        'project_id',
+        projectIds,
+      );
+      return rows.map(toState);
+    },
+    async pendingRequestNotifications(now, limit) {
+      const rows = await knex('spend_threshold_requests')
+        .where({ status: 'PENDING' })
+        .whereNull('notified_at')
+        .andWhere(q =>
+          q
+            .whereNull('notification_next_at')
+            .orWhere('notification_next_at', '<=', now),
+        )
+        .orderBy('created_at')
+        .limit(limit);
+      return rows.map(r => ({
+        id: Number(r.id),
+        projectId: r.project_id,
+        requesterEmail: r.requester_email,
+        requestedThreshold: Number(r.requested_threshold),
+        requestedCapMode: r.requested_cap_mode,
+        justification: r.justification,
+        createdAt: new Date(r.created_at),
+        notificationAttempts: Number(r.notification_attempts),
+        ticketKey: r.itsm_ticket_key ?? null,
+        ticketUrl: r.itsm_ticket_url ?? null,
+      }));
+    },
+    async recordRequestNotification(id, outcome, now) {
+      const patch: Record<string, unknown> = {};
+      if (outcome.ticketKey !== undefined) {
+        patch.itsm_ticket_key = outcome.ticketKey;
+      }
+      if (outcome.ticketUrl !== undefined) {
+        patch.itsm_ticket_url = outcome.ticketUrl;
+      }
+      if (outcome.notified) {
+        patch.notified_at = now;
+      } else {
+        await knex('spend_threshold_requests')
+          .where({ id })
+          .increment('notification_attempts', 1);
+        const row = await knex('spend_threshold_requests')
+          .where({ id })
+          .first('notification_attempts');
+        patch.notification_next_at = new Date(
+          now.getTime() + retryDelayMs(Number(row.notification_attempts)),
+        );
+      }
+      await knex('spend_threshold_requests').where({ id }).update(patch);
+    },
+  };
+}

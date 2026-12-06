@@ -1,0 +1,154 @@
+import { Knex } from 'knex';
+import { applyMigrations } from './migrations';
+import { createOutboxStore, OutboxStore } from './OutboxStore';
+import { createSpendStore } from './SpendStore';
+import { createTestDatabase, describeWithPostgres } from './testDatabase';
+
+const T0 = new Date('2026-11-10T10:00:00Z');
+const later = (min: number) => new Date(T0.getTime() + min * 60_000);
+
+describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
+  let knex: Knex;
+  let drop: () => Promise<void>;
+  let outbox: OutboxStore;
+  beforeAll(async () => {
+    ({ knex, drop } = await createTestDatabase());
+    await applyMigrations(knex);
+    outbox = createOutboxStore(knex);
+  });
+  afterAll(async () => drop?.());
+
+  describe('budget sync queue', () => {
+    it('queues a project once; a new save requeues it, and a result for an older save never marks it synced', async () => {
+      await outbox.queueBudgetSync('demo-project-001', T0);
+      const [due] = await outbox.dueBudgetSyncs(later(1), 10);
+      expect(due).toMatchObject({
+        projectId: 'demo-project-001',
+        status: 'PENDING',
+        attempts: 0,
+      });
+      // The user saves again while the job works on the first save.
+      await outbox.queueBudgetSync('demo-project-001', later(2));
+      expect(
+        await outbox.finishBudgetSync(due, { status: 'SYNCED' }, later(3)),
+      ).toBe(false);
+      const [state] = await outbox.budgetSyncStates(['demo-project-001']);
+      expect(state.status).toBe('PENDING');
+
+      const [again] = await outbox.dueBudgetSyncs(later(4), 10);
+      expect(
+        await outbox.finishBudgetSync(again, { status: 'SYNCED' }, later(5)),
+      ).toBe(true);
+      expect(await outbox.dueBudgetSyncs(later(6), 10)).toEqual([]);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0],
+      ).toMatchObject({
+        status: 'SYNCED',
+        lastError: null,
+        syncedAt: later(5),
+      });
+    });
+
+    it('retries a failure with a growing delay, keeping the error summary and the attempt count', async () => {
+      await outbox.queueBudgetSync('demo-project-002', T0);
+      const due = (await outbox.dueBudgetSyncs(T0, 10)).find(
+        d => d.projectId === 'demo-project-002',
+      )!;
+      await outbox.finishBudgetSync(
+        due,
+        { status: 'FAILED', error: 'CONFLICT: the budget changed (etag)' },
+        T0,
+      );
+      expect(await outbox.dueBudgetSyncs(later(1), 10)).toEqual([]);
+      const [retry] = await outbox.dueBudgetSyncs(later(20), 10);
+      expect(retry).toMatchObject({
+        status: 'FAILED',
+        attempts: 1,
+        lastError: 'CONFLICT: the budget changed (etag)',
+      });
+    });
+
+    it('keeps the change request of a gitops sync and polls it while it waits for the merge', async () => {
+      await outbox.queueBudgetSync('demo-project-003', T0);
+      const due = (await outbox.dueBudgetSyncs(T0, 10)).find(
+        d => d.projectId === 'demo-project-003',
+      )!;
+      const changeRequest = {
+        repository: 'platform/budgets',
+        id: '1',
+        url: 'https://git.example.com/platform/budgets/-/merge_requests/1',
+        branch: 'gcp-spend/demo-project-003-1',
+      };
+      await outbox.finishBudgetSync(
+        due,
+        { status: 'AWAITING_MERGE', changeRequest },
+        T0,
+      );
+      const waiting = (await outbox.dueBudgetSyncs(later(11), 10)).find(
+        d => d.projectId === 'demo-project-003',
+      );
+      expect(waiting).toMatchObject({
+        status: 'AWAITING_MERGE',
+        changeRequest,
+      });
+    });
+  });
+
+  describe('exception request notifications', () => {
+    it('lists the requests whose notification is not sent yet, and records the outcome and the ticket', async () => {
+      const spend = createSpendStore(knex);
+      const { id } = await spend.createThresholdRequest({
+        projectId: 'demo-project-001',
+        requesterEmail: 'owner@example.com',
+        requestedThreshold: 900,
+        requestedCapMode: 'SOFT',
+        requestedMarginPct: null,
+        justification: 'quarter-end load test',
+        createdAt: T0,
+      });
+      const [pending] = await outbox.pendingRequestNotifications(T0, 10);
+      expect(pending).toMatchObject({
+        id,
+        projectId: 'demo-project-001',
+        notificationAttempts: 0,
+      });
+      await outbox.recordRequestNotification(
+        id,
+        { notified: false, ticketKey: 'SIM-1', ticketUrl: null },
+        T0,
+      );
+      expect(await outbox.pendingRequestNotifications(later(1), 10)).toEqual(
+        [],
+      );
+      const [retry] = await outbox.pendingRequestNotifications(later(30), 10);
+      expect(retry).toMatchObject({
+        notificationAttempts: 1,
+        ticketKey: 'SIM-1',
+      });
+      await outbox.recordRequestNotification(id, { notified: true }, later(30));
+      expect(await outbox.pendingRequestNotifications(later(600), 10)).toEqual(
+        [],
+      );
+
+      // The requester changes the pending request: FinOps hears about the new amount.
+      await spend.createThresholdRequest({
+        projectId: 'demo-project-001',
+        requesterEmail: 'owner@example.com',
+        requestedThreshold: 1200,
+        requestedCapMode: 'SOFT',
+        requestedMarginPct: null,
+        justification: 'bigger load test',
+        createdAt: later(700),
+      });
+      const [renotify] = await outbox.pendingRequestNotifications(
+        later(700),
+        10,
+      );
+      expect(renotify).toMatchObject({
+        id,
+        requestedThreshold: 1200,
+        notificationAttempts: 0,
+      });
+    });
+  });
+});

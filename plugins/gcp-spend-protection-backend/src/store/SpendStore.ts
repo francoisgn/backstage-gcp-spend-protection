@@ -327,7 +327,10 @@ export function createSpendStore(knex: Knex): SpendStore {
            requested_cap_mode = EXCLUDED.requested_cap_mode,
            requested_margin_pct = EXCLUDED.requested_margin_pct,
            justification = EXCLUDED.justification,
-           created_at = EXCLUDED.created_at
+           created_at = EXCLUDED.created_at,
+           notified_at = NULL,
+           notification_attempts = 0,
+           notification_next_at = NULL
          WHERE spend_threshold_requests.requester_email = EXCLUDED.requester_email
          RETURNING id, (xmax <> 0) AS updated`,
         [
