@@ -48,6 +48,8 @@ export interface PendingRequestNotification {
   ticketUrl: string | null;
   /** The FinOps mail went out (the request may still wait for its ITSM event). */
   mailSent: boolean;
+  /** The ITSM event was recorded (with or without a ticket key): never recorded again. */
+  itsmRecorded: boolean;
 }
 
 export interface OutboxStore {
@@ -85,6 +87,8 @@ export interface OutboxStore {
       notified: boolean;
       /** The FinOps mail went out (recorded even when another channel is retried). */
       mailSent?: boolean;
+      /** The ITSM event was recorded (recorded even when another channel is retried). */
+      itsmRecorded?: boolean;
       ticketKey?: string | null;
       ticketUrl?: string | null;
     },
@@ -217,6 +221,9 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         ticketKey: r.itsm_ticket_key ?? null,
         ticketUrl: r.itsm_ticket_url ?? null,
         mailSent: r.mail_sent_at !== null && r.mail_sent_at !== undefined,
+        itsmRecorded:
+          (r.itsm_recorded_at !== null && r.itsm_recorded_at !== undefined) ||
+          Boolean(r.itsm_ticket_key),
       }));
     },
     async recordRequestNotification(id, outcome, now) {
@@ -228,6 +235,7 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         patch.itsm_ticket_url = outcome.ticketUrl;
       }
       if (outcome.mailSent) patch.mail_sent_at = now;
+      if (outcome.itsmRecorded) patch.itsm_recorded_at = now;
       if (outcome.notified) {
         patch.notified_at = now;
       } else {

@@ -192,6 +192,42 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     expect(row.itsm_ticket_key).toBe('SIM-1');
   });
 
+  it.each([
+    [
+      'skipped (gcp-core notifications mode log)',
+      { status: 'skipped', provider: 'log' },
+    ],
+    ['failed', { status: 'failed', provider: 'simulated', error: 'smtp down' }],
+  ] as const)(
+    'an ITSM event recorded without a ticket key is recorded once, while the mail is %s and retried',
+    async (_c, mailAnswer) => {
+      const { id } = await request();
+      const { base, notifications, itsm } = deps();
+      const record = itsm.recordEvent.bind(itsm);
+      // A webhook or Jira hook that answers `recorded` without a key.
+      itsm.recordEvent = async e => {
+        await record(e);
+        return { status: 'recorded' };
+      };
+      const send = notifications.send.bind(notifications);
+      let answer: any = mailAnswer;
+      notifications.send = async m => answer ?? send(m);
+      for (const min of [1, 30, 90, 240, 600]) {
+        await runRequestNotifications({ ...base, now: () => at(min) });
+      }
+      expect(itsm.events).toHaveLength(1);
+      const [pending] = await knex('spend_threshold_requests').where({ id });
+      expect(pending.notified_at).toBeNull();
+      expect(pending.itsm_recorded_at).not.toBeNull();
+      answer = undefined; // the mail goes out
+      expect(
+        await runRequestNotifications({ ...base, now: () => at(2000) }),
+      ).toMatchObject({ notified: 1 });
+      expect(itsm.events).toHaveLength(1);
+      expect(notifications.outbox).toHaveLength(1);
+    },
+  );
+
   it('without a recipient nor ITSM nothing can be sent: skipped, kept pending for when one is configured', async () => {
     const { id } = await request();
     const { base, notifications } = deps({

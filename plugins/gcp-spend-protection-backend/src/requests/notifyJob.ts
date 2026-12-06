@@ -2,7 +2,8 @@
  * `spend-notify` job (issue #17): tells FinOps about each pending exception request, once, through gcp-core
  * notifications, with an optional ITSM ticket (gcp-core ITSM). The request is saved before any of this: a provider
  * outage only delays the notification, which is retried with a growing delay. A ticket already created is never
- * created again on a retry, and a mail already sent is never sent again.
+ * created again on a retry (the ITSM event is recorded as delivered on its own, with or without a ticket key), and a
+ * mail already sent is never sent again.
  *
  * A request is notified once every configured channel is done. A `skipped` answer (gcp-core `notifications.mode: log`,
  * gcp-core or ITSM in shadow mode), or no channel configured at all (no `finopsRecipients`, `itsm: false`), leaves the
@@ -62,12 +63,13 @@ export async function runRequestNotifications(
       let ticketKey = r.ticketKey;
       let ticketUrl = r.ticketUrl;
       let mailSent = r.mailSent;
+      let itsmRecorded = r.itsmRecorded;
       // ok: no channel failed; done: every configured channel delivered.
       let ok = true;
       let done =
         deps.settings.itsm || deps.settings.finopsRecipients.length > 0;
       try {
-        if (deps.settings.itsm && !ticketKey) {
+        if (deps.settings.itsm && !itsmRecorded) {
           const t = await deps.itsm.recordEvent({
             plugin: 'gcp-spend-protection',
             action: 'threshold_request.create',
@@ -81,7 +83,8 @@ export async function runRequestNotifications(
             },
           });
           if (t.status === 'failed') ok = false;
-          if (t.status !== 'recorded') done = false;
+          if (t.status === 'recorded') itsmRecorded = true;
+          else done = false;
           ticketKey = t.ticketKey ?? null;
           ticketUrl = t.ticketUrl ?? null;
         }
@@ -110,7 +113,7 @@ export async function runRequestNotifications(
       const complete = ok && done;
       await deps.outbox.recordRequestNotification(
         r.id,
-        { notified: complete, mailSent, ticketKey, ticketUrl },
+        { notified: complete, mailSent, itsmRecorded, ticketKey, ticketUrl },
         deps.now(),
       );
       if (complete) notified++;
