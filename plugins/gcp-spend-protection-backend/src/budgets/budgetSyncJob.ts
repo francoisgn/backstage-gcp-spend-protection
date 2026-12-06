@@ -321,9 +321,14 @@ async function syncGitOps(
   }
   try {
     if (row.changeRequest) {
+      // Whether the request was opened for the latest save, from the save it records (the status may be FAILED
+      // after a provider error while polling); rows from before that record fall back to the status.
+      const ofLatestSave = row.changeRequestFor
+        ? row.changeRequestFor.getTime() === row.requestedAt.getTime()
+        : row.status === 'AWAITING_MERGE';
       const state = await deps.gitops.getChangeRequestState(row.changeRequest);
       if (state === 'open') {
-        if (row.status === 'AWAITING_MERGE') {
+        if (ofLatestSave) {
           return { status: 'AWAITING_MERGE', changeRequest: row.changeRequest };
         }
         return {
@@ -331,10 +336,10 @@ async function syncGitOps(
           error: `waiting for the open change request ${row.changeRequest.url} to be merged or closed`,
         };
       }
-      if (state === 'merged' && row.status === 'AWAITING_MERGE') {
+      if (state === 'merged' && ofLatestSave) {
         return { status: 'SYNCED' };
       }
-      if (state === 'closed' && row.status === 'AWAITING_MERGE') {
+      if (state === 'closed' && ofLatestSave) {
         return {
           status: 'REFUSED',
           error: `the change request ${row.changeRequest.url} was closed without merge; save the threshold again to propose it again`,

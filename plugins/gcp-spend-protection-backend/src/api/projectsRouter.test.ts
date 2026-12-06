@@ -285,6 +285,7 @@ function setup(
                   url: 'https://git.example.com/platform/budgets/-/merge_requests/3',
                   branch: 'b',
                 },
+                changeRequestFor: now,
                 syncedAt: null,
                 updatedAt: now,
               },

@@ -23,6 +23,8 @@ export interface BudgetSyncState {
   attempts: number;
   lastError: string | null;
   changeRequest: GitOpsChangeRequestRef | null;
+  /** The save (`requestedAt`) the change request was opened for; null on rows written before it was recorded. */
+  changeRequestFor: Date | null;
   syncedAt: Date | null;
   updatedAt: Date;
 }
@@ -117,6 +119,9 @@ const toState = (r: any): BudgetSyncState => ({
   attempts: Number(r.attempts),
   lastError: r.last_error ?? null,
   changeRequest: r.change_request_json ?? null,
+  changeRequestFor: r.change_request_for
+    ? new Date(r.change_request_for)
+    : null,
   syncedAt: r.synced_at ? new Date(r.synced_at) : null,
   updatedAt: new Date(r.updated_at),
 });
@@ -187,10 +192,12 @@ export function createOutboxStore(knex: Knex): OutboxStore {
       };
       if (outcome.status === 'AWAITING_MERGE') {
         patch.change_request_json = JSON.stringify(outcome.changeRequest);
+        patch.change_request_for = due.requestedAt;
       }
       if (outcome.status === 'SYNCED') {
         patch.synced_at = now;
         patch.change_request_json = null;
+        patch.change_request_for = null;
       }
       const n = await knex('spend_budget_sync')
         .where({ project_id: due.projectId, requested_at: due.requestedAt })

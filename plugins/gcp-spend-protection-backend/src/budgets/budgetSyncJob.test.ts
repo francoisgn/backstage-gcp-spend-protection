@@ -625,6 +625,73 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       ).toBe('AWAITING_MERGE');
     });
 
+    it.each([
+      ['closed without merge', 'REFUSED', 'close'],
+      ['merged', 'SYNCED', 'merge'],
+    ] as const)(
+      "a provider error while polling the latest save's change request does not lose it: %s, it ends %s, never proposed again",
+      async (_c, status, action) => {
+        await savePolicy('demo-project-001', 500, T0);
+        const { base, gitops } = deps({ config: gitopsConfig() });
+        await runBudgetSync(base);
+        const [opened] = await outbox.budgetSyncStates(['demo-project-001']);
+        const getState = gitops.getChangeRequestState.bind(gitops);
+        gitops.getChangeRequestState = async () => {
+          throw new Error('connect ECONNREFUSED');
+        };
+        await runBudgetSync({ ...base, now: () => at(12) });
+        expect(
+          (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+        ).toBe('FAILED');
+        gitops.getChangeRequestState = getState;
+        gitops[action](opened.changeRequest!);
+        await runBudgetSync({ ...base, now: () => at(60) });
+        expect(gitops.requests).toHaveLength(1);
+        expect(
+          (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+        ).toBe(status);
+      },
+    );
+
+    it('a row recorded before the save of its change request was kept falls back to its status', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      await runBudgetSync(base);
+      await knex('spend_budget_sync').update({ change_request_for: null });
+      const [opened] = await outbox.budgetSyncStates(['demo-project-001']);
+      expect(opened).toMatchObject({
+        status: 'AWAITING_MERGE',
+        changeRequestFor: null,
+      });
+      gitops.close(opened.changeRequest!);
+      await runBudgetSync({ ...base, now: () => at(12) });
+      expect(gitops.requests).toHaveLength(1);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('REFUSED');
+    });
+
+    it("a provider error while polling an older save's change request: the newer save is proposed once that one is closed", async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      await runBudgetSync(base);
+      const [opened] = await outbox.budgetSyncStates(['demo-project-001']);
+      await savePolicy('demo-project-001', 900, at(2));
+      const getState = gitops.getChangeRequestState.bind(gitops);
+      gitops.getChangeRequestState = async () => {
+        throw new Error('connect ECONNREFUSED');
+      };
+      await runBudgetSync({ ...base, now: () => at(3) });
+      gitops.getChangeRequestState = getState;
+      gitops.close(opened.changeRequest!);
+      await runBudgetSync({ ...base, now: () => at(60) });
+      expect(gitops.requests).toHaveLength(2);
+      expect(JSON.stringify(gitops.requests[1])).toContain('900');
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('AWAITING_MERGE');
+    });
+
     it('a change request opened but not recorded (store error): the run reports it, the next attempt uses a new branch', async () => {
       await savePolicy('demo-project-001', 500, T0);
       await savePolicy('demo-project-002', 700, T0);
