@@ -105,6 +105,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           createProjectsRouter({
             logger,
             now: () => new Date(),
+            currency: config?.currency,
             pacing: config?.pacing ?? DEFAULT_PACING_CONFIG,
             access,
             projects: deps.gcpCore.projects,

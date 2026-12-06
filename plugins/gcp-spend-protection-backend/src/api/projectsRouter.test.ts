@@ -37,6 +37,13 @@ const projects = [
     labels: {},
     grants: [{ principal: 'team-c@example.com', level: 'admin' as const }],
   },
+  {
+    projectId: 'demo-project-004',
+    displayName: 'Project D',
+    environment: 'env-a',
+    labels: {},
+    grants: [{ principal: 'team-d@example.com', level: 'configure' as const }],
+  },
 ];
 
 const policy = (
@@ -65,6 +72,7 @@ function setup(
     email?: string;
     groups?: string[];
     resolverDown?: boolean;
+    pendingOfAnother?: boolean;
   } = {},
 ) {
   const allowed = new Set(opts.allowed ?? [gcpSpendProjectReadPermission.name]);
@@ -100,6 +108,7 @@ function setup(
     },
     logger: mockServices.logger.mock(),
     now: () => now,
+    currency: 'EUR',
     pacing: DEFAULT_PACING_CONFIG,
     access: {
       async identify() {
@@ -154,8 +163,10 @@ function setup(
         saved.push(p);
       },
       async createThresholdRequest(r: any) {
+        if (opts.pendingOfAnother)
+          return { id: 6, updated: false, conflict: true };
         requests.push(r);
-        return { id: 7, updated: false };
+        return { id: 7, updated: false, conflict: false };
       },
       async knownProjectIds() {
         return ['demo-project-001', 'demo-project-003', 'demo-project-orphan'];
@@ -363,6 +374,40 @@ describe('PUT /v1/projects/:projectId/policy', () => {
       details: { reason },
     });
     expect(saved).toHaveLength(0);
+  });
+
+  it("answers 409 when another user's exception request is pending, and audits nothing", async () => {
+    const { app, audit } = setup({
+      allowed: CONFIGURE,
+      pendingOfAnother: true,
+    });
+    const res = await put(app, 'demo-project-001', {
+      monthlyThreshold: 9000,
+      capMode: 'SOFT',
+      justification: 'launch month',
+    });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatchObject({
+      code: 'REQUEST_PENDING',
+      details: { requestId: 6 },
+    });
+    expect(audit.entries).toHaveLength(0);
+  });
+
+  it('sets the configured currency on a first policy', async () => {
+    const { app, saved } = setup({
+      allowed: CONFIGURE,
+      groups: ['team-d@example.com'],
+    });
+    const res = await put(app, 'demo-project-004', {
+      monthlyThreshold: 800,
+      capMode: 'SOFT',
+    });
+    expect(res.status).toBe(200);
+    expect(saved[0]).toMatchObject({
+      projectId: 'demo-project-004',
+      currency: 'EUR',
+    });
   });
 
   it('answers 400 on an invalid body', async () => {

@@ -45,6 +45,8 @@ export interface RequestAccess {
 export interface ProjectsRouterDeps {
   logger: LoggerService;
   now: () => Date;
+  /** `gcpSpendProtection.currency`: set on a project's first policy (amounts are never converted). */
+  currency?: string;
   pacing: PacingConfig;
   access: RequestAccess;
   projects: Pick<
@@ -342,6 +344,18 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           justification: body.data.justification!.trim(),
           createdAt: now,
         });
+        if (created.conflict) {
+          // One pending request per project, and another requester's is never overwritten (FinOps decides it).
+          res.status(409).json({
+            error: {
+              code: 'REQUEST_PENDING',
+              message:
+                'another exception request is pending for this project; FinOps decides it first',
+              details: { requestId: created.id },
+            },
+          });
+          return;
+        }
         await deps.audit.append({
           actor: who.email,
           action: 'threshold_request.create',
@@ -366,7 +380,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         projectId,
         environment: environment || null,
         monthlyThreshold: body.data.monthlyThreshold,
-        currency: current?.currency ?? null,
+        currency: current?.currency ?? deps.currency ?? null,
         capMode: body.data.capMode,
         hardCapMarginPct: decision.hardCapMarginPct,
         enforcementProvider: current?.enforcementProvider ?? null,
