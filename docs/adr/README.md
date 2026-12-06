@@ -15,8 +15,9 @@ in [docs/DECISIONS.md](../DECISIONS.md).
 |---|---|---|
 | [0001](0001-architecture-and-package-layout.md) | Architecture and package layout: four packages on gcp-core | Accepted |
 | [0002](0002-gcp-data-access-and-writes.md) | Data access: Budgets API, BigQuery export, OIDC Pub/Sub push; writes behind `shadowWrite()` | Accepted |
-| [0003](0003-reversible-enforcement-providers.md) | Reversible enforcement providers; never unlink billing | Proposed |
+| [0003](0003-reversible-enforcement-providers.md) | Reversible enforcement providers; never unlink billing | Accepted |
 | [0004](0004-dependency-and-upgrade-policy.md) | Dependency and upgrade policy | Accepted |
-| [0005](0005-detection-engines.md) | Detection engines: pure functions, and the points the spec leaves open | Proposed |
+| [0005](0005-detection-engines.md) | Detection engines: pure functions, and the points the spec leaves open | Accepted |
+| [0006](0006-gitops-open-change-request.md) | GitOps mode: a newer amount waits for the project's open change request | Proposed |
 
 The lot plan that implements these decisions is [`docs/LOTS.md`](../LOTS.md).

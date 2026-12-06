@@ -35,4 +35,4 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
-None open.
+- 2026-12-06 · `gitops.open-change-request` · In `mutationMode: gitops`, a save made while the project's change request is open waits (state `PENDING`, reason shown) and is proposed once that request is merged or closed; the open request is not updated, because gcp-core's GitOps provider cannot update one. Deviates from #16 ("updated, not duplicated"); ADR 0006, #38. Source: Agent proposal, 2026-12-06. Status: proposed.
