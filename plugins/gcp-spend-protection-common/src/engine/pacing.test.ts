@@ -66,6 +66,24 @@ describe('evaluatePacing, proportional', () => {
     });
   });
 
+  it('does not fire when spendRatio equals the limit exactly (strict >), and fires just above it', () => {
+    // 2026-11-16T00:00Z: 15 of 30 days = 0.5 exactly; limit 0.5 × 1.25 = 0.625.
+    const mid = new Date('2026-11-16T00:00:00Z');
+    const at = (cost: number) =>
+      evaluatePacing({
+        now: mid,
+        monthToDateNetCost: cost,
+        monthlyThreshold: 1000,
+        config: proportional,
+      });
+    expect(at(625)).toMatchObject({
+      ok: true,
+      alert: false,
+      limitRatio: 0.625,
+    });
+    expect(at(625.01)).toMatchObject({ ok: true, alert: true });
+  });
+
   it('is ON_TRACK when spendRatio <= elapsedRatio', () => {
     const r = evaluatePacing({
       now: day10,
