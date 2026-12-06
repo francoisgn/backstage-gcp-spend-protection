@@ -1,0 +1,197 @@
+import { readSpendProtectionConfig } from './readConfig';
+import { DEFAULT_GROWTH_CONFIG, DEFAULT_PACING_CONFIG } from './defaults';
+
+// The example of spec §6.3, with placeholders.
+const specExample = {
+  mode: 'shadow',
+  mutationMode: 'api',
+  currency: 'EUR',
+  billingAccountId: '<billing-account-id>',
+  pubsub: {
+    enabled: true,
+    expectedAudience:
+      'https://backstage.example.com/api/gcp-spend-protection/v1/pubsub/budget',
+    expectedServiceAccount: '<service-account-email>',
+  },
+  billingExport: {
+    enabled: true,
+    bigqueryTable:
+      'billing-project.billing_dataset.gcp_billing_export_v1_XXXXXX',
+    location: 'EU',
+    scanScheduleCron: '20 */2 * * *',
+    maxBytesBilled: '1073741824',
+  },
+  environments: {
+    'env-a': {
+      defaultThreshold: 50,
+      maxSelfServiceThreshold: 500,
+      allowHardCap: true,
+      defaultHardCapMarginPct: 20,
+    },
+    'env-b': {
+      defaultThreshold: 1000,
+      maxSelfServiceThreshold: 5000,
+      allowHardCap: false,
+    },
+  },
+  pacing: {
+    enabled: true,
+    mode: 'proportional',
+    multiplier: 1.25,
+    maxWeeklySharePct: 25,
+    minCostFloor: 50,
+  },
+  growthDetection: {
+    baselineDays: 28,
+    minBaselineDays: 7,
+    minCost24h: 50,
+    criticalMinCost24h: 150,
+    criticalGrowthFactor: 10,
+    warningGrowthFactor: 3,
+    minRobustZ: 3.5,
+    criticalDoublingHours: 6,
+  },
+  enforcement: { defaultProvider: 'gcp-native-spend-cap' },
+};
+
+describe('readSpendProtectionConfig', () => {
+  it('reports a missing section as not configured', () => {
+    expect(readSpendProtectionConfig(undefined)).toEqual({ configured: false });
+  });
+
+  it('parses the spec example without issues', () => {
+    const r = readSpendProtectionConfig(specExample);
+    if (!r.configured) throw new Error('expected configured');
+    expect(r.issues).toEqual([]);
+    expect(r.config.mode).toBe('shadow');
+    expect(r.config.environments['env-a']).toMatchObject({
+      allowedCapModes: 'soft_or_hard',
+      minSelfServiceThreshold: 0,
+      maxHardCapMarginPct: 100,
+    });
+    expect(r.config.environments['env-b'].allowedCapModes).toBe('soft_only');
+    expect(r.config.billingExport.maxBytesBilled).toBe(1073741824);
+  });
+
+  it('applies the defaults of spec §6.3 to an empty section: shadow mode, api, pacing and growth defaults', () => {
+    const r = readSpendProtectionConfig({});
+    if (!r.configured) throw new Error();
+    expect(r.issues).toEqual([]);
+    expect(r.config).toMatchObject({
+      mode: 'shadow',
+      mutationMode: 'api',
+      pubsub: { enabled: false },
+      billingExport: {
+        enabled: false,
+        scanScheduleCron: '20 */2 * * *',
+        maxBytesBilled: 1073741824,
+      },
+      pacing: DEFAULT_PACING_CONFIG,
+      growthDetection: { enabled: true, ...DEFAULT_GROWTH_CONFIG },
+      alerts: { quietHoursToResolve: 48 },
+      enforcement: { defaultProvider: 'gcp-native-spend-cap' },
+      environments: {},
+    });
+  });
+
+  it('reports an invalid key by path, never its value, and switches off only that section', () => {
+    const r = readSpendProtectionConfig({
+      ...specExample,
+      pacing: { ...specExample.pacing, multiplier: 's3cr3t-value' },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.issues.map(i => i.path)).toEqual([
+      'gcpSpendProtection.pacing.multiplier',
+    ]);
+    expect(JSON.stringify(r.issues)).not.toContain('s3cr3t-value');
+    expect(r.config.pacing.enabled).toBe(false);
+    expect(r.config.growthDetection.enabled).toBe(true);
+  });
+
+  it('drops an invalid environment and keeps the others', () => {
+    const r = readSpendProtectionConfig({
+      environments: {
+        'env-a': { maxSelfServiceThreshold: -1 },
+        'env-b': { maxSelfServiceThreshold: 10 },
+      },
+    });
+    if (!r.configured) throw new Error();
+    expect(Object.keys(r.config.environments)).toEqual(['env-b']);
+    expect(r.issues[0].path).toBe(
+      'gcpSpendProtection.environments.env-a.maxSelfServiceThreshold',
+    );
+  });
+
+  it('refuses allowHardCap and allowedCapModes that contradict each other', () => {
+    const r = readSpendProtectionConfig({
+      environments: {
+        'env-a': {
+          maxSelfServiceThreshold: 100,
+          allowHardCap: false,
+          allowedCapModes: 'soft_or_hard',
+        },
+      },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.config.environments).toEqual({});
+    expect(r.issues[0].path).toBe(
+      'gcpSpendProtection.environments.env-a.allowedCapModes',
+    );
+  });
+
+  it('refuses a minimum above the ceiling', () => {
+    const r = readSpendProtectionConfig({
+      environments: {
+        'env-a': { minSelfServiceThreshold: 100, maxSelfServiceThreshold: 10 },
+      },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.issues[0].path).toBe(
+      'gcpSpendProtection.environments.env-a.minSelfServiceThreshold',
+    );
+  });
+
+  it('switches pubsub off when enabled without audience or service account', () => {
+    const r = readSpendProtectionConfig({ pubsub: { enabled: true } });
+    if (!r.configured) throw new Error();
+    expect(r.config.pubsub.enabled).toBe(false);
+    expect(r.issues.map(i => i.path)).toContain(
+      'gcpSpendProtection.pubsub.expectedAudience',
+    );
+  });
+
+  it('refuses a billing export table that is not project.dataset.table', () => {
+    const r = readSpendProtectionConfig({
+      billingExport: { enabled: true, bigqueryTable: 'x; DROP TABLE y' },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.config.billingExport.enabled).toBe(false);
+    expect(r.issues[0].path).toBe(
+      'gcpSpendProtection.billingExport.bigqueryTable',
+    );
+  });
+
+  it('refuses an unknown mode, keeping shadow', () => {
+    const r = readSpendProtectionConfig({ mode: 'yolo' });
+    if (!r.configured) throw new Error();
+    expect(r.config.mode).toBe('shadow');
+    expect(r.issues[0].path).toBe('gcpSpendProtection.mode');
+  });
+
+  it('never accepts a billing-unlinking provider', () => {
+    const r = readSpendProtectionConfig({
+      enforcement: { defaultProvider: 'disable-billing' },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.config.enforcement.defaultProvider).toBe('dry-run');
+    expect(r.issues[0].path).toBe(
+      'gcpSpendProtection.enforcement.defaultProvider',
+    );
+  });
+
+  it('refuses a non-object section', () => {
+    const r = readSpendProtectionConfig('nope');
+    if (!r.configured) throw new Error();
+    expect(r.issues[0].path).toBe('gcpSpendProtection');
+  });
+});
