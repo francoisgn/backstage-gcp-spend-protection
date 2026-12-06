@@ -308,6 +308,15 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       expect(budgets.budgets.size).toBe(1);
     });
 
+    it('shadow mode: an audit failure is a failure (nothing was written, the shadow_skip must be recorded)', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base } = deps({
+        audit: failingAudit(),
+        config: config({ mode: 'shadow' }),
+      });
+      expect(await runBudgetSync(base)).toMatchObject({ failed: 1 });
+    });
+
     it('gitops: the change request is kept and never opened twice', async () => {
       await savePolicy('demo-project-001', 500, T0);
       const { base, gitops } = deps({
@@ -328,8 +337,19 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
 
     it('opens one change request with the budget file, keeps its link, and is synced once merged', async () => {
       await savePolicy('demo-project-001', 500, T0);
-      const { base, gitops } = deps({ config: gitopsConfig() });
+      const { base, gitops, audit } = deps({ config: gitopsConfig() });
       await runBudgetSync(base);
+      expect(audit.entries).toContainEqual(
+        expect.objectContaining({
+          action: 'budget.sync',
+          target: 'demo-project-001',
+          dryRun: false,
+          details: expect.objectContaining({
+            path: 'gcp-spend-budgets/demo-project-001.json',
+            outcome: 'executed',
+          }),
+        }),
+      );
       expect(gitops.requests).toHaveLength(1);
       expect(gitops.requests[0]).toMatchObject({
         repository: 'platform/budgets',
