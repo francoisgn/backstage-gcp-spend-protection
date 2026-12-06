@@ -74,7 +74,7 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         d => d.projectId === 'demo-project-claim',
       )!;
       expect(await outbox.claimBudgetSync(due, T0)).toBe(true);
-      const mine = (ds: { projectId: string }[]) =>
+      const mine = <T extends { projectId: string }>(ds: T[]) =>
         ds.filter(d => d.projectId === 'demo-project-claim');
       // No finishBudgetSync (the store failed): not due again before the retry delay, status unchanged.
       expect(mine(await outbox.dueBudgetSyncs(later(4), 50))).toEqual([]);
