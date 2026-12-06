@@ -1,0 +1,28 @@
+# Validates the budget files that gcp-spend-protection proposes in `mutationMode: gitops`, on every merge request of
+# YOUR budgets repository (gcpSpendProtection.gitops.repository); include it from .gitlab-ci.yml. Needs no cloud
+# access and no secret: the budgets are applied by your own IaC pipeline (templates/terraform/budgets.tf), never by
+# this job. Copy schemas/budget-file.schema.json of the plugin release you run next to the files (path below), and
+# update it with the plugin. Pin the image by digest in your copy (`python:3.12-slim@sha256:<digest>`), as your
+# registry policy requires. The paths assume the default `gitops.pathTemplate` (`gcp-spend-budgets/{projectId}.json`).
+validate-gcp-spend-budget-files:
+  stage: test
+  image: python:3.12-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: ["gcp-spend-budgets/**/*"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: ["gcp-spend-budgets/**/*"]
+  script:
+    - pip install --no-cache-dir 'check-jsonschema==0.40.0'
+    - |
+      python3 - <<'PY'
+      import json, pathlib, subprocess, sys
+      files = [p for p in pathlib.Path('gcp-spend-budgets').glob('*.json') if p.name != 'budget-file.schema.json']
+      if not files:
+          sys.exit(0)
+      subprocess.run(['check-jsonschema', '--schemafile', 'gcp-spend-budgets/budget-file.schema.json',
+                      *map(str, files)], check=True)
+      bad = [p.name for p in files if json.loads(p.read_text())['projectId'] != p.stem]
+      if bad:
+          sys.exit(f'projectId does not match the file name: {bad}')
+      PY

@@ -5,6 +5,7 @@
 #
 # Official documentation hosts, cited as sources (AGENTS.md: "cite the official documentation").
 url-host  *  docs.cloud.google.com  # Google Cloud official documentation
+url-host  *  registry.terraform.io  # Terraform Registry official provider documentation (google_billing_budget)
 url-host  *  backstage.io  # Backstage official documentation
 url-host  *  docs.github.com  # GitHub official documentation
 url-host  *  yarnpkg.com  # Yarn official documentation

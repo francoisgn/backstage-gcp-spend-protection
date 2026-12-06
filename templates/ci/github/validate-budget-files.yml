@@ -1,0 +1,43 @@
+# Validates the budget files that gcp-spend-protection proposes in `mutationMode: gitops`, on every pull request of
+# YOUR budgets repository (gcpSpendProtection.gitops.repository). Copy to .github/workflows/ of that repository.
+# Needs no cloud access and no secret: the budgets are applied by your own IaC pipeline (see
+# templates/terraform/budgets.tf), never by this job. Copy schemas/budget-file.schema.json of the plugin release you
+# run next to the files (path below), and update it with the plugin. The paths assume the default
+# `gitops.pathTemplate` (`gcp-spend-budgets/{projectId}.json`).
+name: Validate GCP spend budget files
+
+on:
+  pull_request:
+    paths: ['gcp-spend-budgets/**']
+  push:
+    branches: [main]
+    paths: ['gcp-spend-budgets/**']
+
+permissions: {}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # check-jsonschema reads draft 2020-12 schemas. Pin the version you reviewed. JSON Schema cannot compare a value
+      # with the file name, so the script also checks that each file holds the project it is named after.
+      - name: Validate the budget files
+        run: |
+          python3 -m pip install --user 'check-jsonschema==0.40.0'
+          python3 - <<'PY'
+          import json, pathlib, subprocess, sys
+          files = [p for p in pathlib.Path('gcp-spend-budgets').glob('*.json') if p.name != 'budget-file.schema.json']
+          if not files:
+              sys.exit(0)
+          subprocess.run([sys.executable, '-m', 'check_jsonschema', '--schemafile',
+                          'gcp-spend-budgets/budget-file.schema.json', *map(str, files)], check=True)
+          bad = [p.name for p in files if json.loads(p.read_text())['projectId'] != p.stem]
+          if bad:
+              sys.exit(f'projectId does not match the file name: {bad}')
+          PY

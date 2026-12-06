@@ -18,6 +18,24 @@ gcpSpendProtection:
     expectedAudience: ${SPEND_PUSH_AUDIENCE}
     # Service account e-mail set on the push subscription.
     expectedServiceAccount: ${SPEND_PUSH_SA}
+    # Topic the budgets the plugin writes publish to (projects/<gcp-project-id>/topics/<topic>); optional.
+    topic: ${SPEND_BUDGET_TOPIC}
+
+  # The budget-sync job mirrors each saved threshold into one Cloud Billing budget (api) or a budget file (gitops).
+  budgetSync:
+    scheduleCron: '*/10 * * * *'
+
+  # mutationMode: gitops only. The repository name is as your gcp-core GitOps provider names it.
+  gitops:
+    repository: my-org/gcp-budgets
+    pathTemplate: 'gcp-spend-budgets/{projectId}.json' # must contain {projectId}
+    # baseBranch: main # default: the repository's default branch
+
+  # Exception requests above the self-service ceiling are sent to FinOps (gcp-core notifications), once each.
+  notifications:
+    finopsRecipients:
+      - finops@example.com
+    itsm: false # true: also record an ITSM event (gcp-core ITSM) per request
 
   billingExport:
     enabled: true
