@@ -309,8 +309,11 @@ function ProjectRow(props: {
               {sync.status}
             </a>
           ) : (
-            <span title={sync.lastError ?? undefined}>{sync.status}</span>
+            <span>{sync.status}</span>
           ))}
+        {sync?.lastError && (
+          <div style={{ fontSize: 12 }}>{sync.lastError}</div>
+        )}
         {p.pendingRequest && (
           <div style={{ fontSize: 12 }}>
             Exception request pending (
