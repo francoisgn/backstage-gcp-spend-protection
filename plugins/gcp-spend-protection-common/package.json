@@ -32,10 +32,12 @@
   },
   "sideEffects": false,
   "dependencies": {
+    "@backstage/plugin-permission-common": "^0.9.13",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@backstage/cli": "^0.36.8",
+    "@belayline/backstage-plugin-gcp-core-common": "git+https://github.com/francoisgn/backstage-gcp-core-specs.git#workspace=@belayline/backstage-plugin-gcp-core-common&commit=606caaae66d861de57bf6bedd84d91e918e518f7",
     "eslint": "^8.57.1"
   }
 }

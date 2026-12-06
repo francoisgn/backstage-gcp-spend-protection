@@ -7,3 +7,4 @@ export * from './constants';
 export * from './config';
 export * from './engine';
 export * from './simulator';
+export * from './permissions';
