@@ -20,6 +20,8 @@ import {
   stableJson,
 } from '@belayline/backstage-plugin-gcp-core-node';
 import {
+  billingAccountIdOf,
+  budgetIsOwnedBy,
   BudgetTarget,
   budgetNeedsUpdate,
   budgetPath,
@@ -204,22 +206,48 @@ async function syncApi(
     details,
     write: async () => {
       const known = policy.budgetResourceName;
-      let current = known ? await deps.budgets.get(known) : undefined;
+      const owner = {
+        billingAccountId,
+        projectId: target.projectId,
+        projectNumber: target.projectNumber,
+      };
+      // Only a budget of the resolved billing account that tracks this project alone is ever written.
+      let current =
+        known &&
+        billingAccountIdOf(known) === billingAccountIdOf(billingAccountId)
+          ? await deps.budgets.get(known)
+          : undefined;
+      if (known && current && !budgetIsOwnedBy(current, owner)) {
+        details.notOwned = true; // never written; the project gets its own budget
+        current = undefined;
+      } else if (known && !current) {
+        details.recreated = true; // deleted outside the plugin, or on another billing account
+      }
       if (!current) {
         // A budget created by an earlier run whose name could not be recorded is adopted, never created twice.
-        current = await deps.budgets.findByDisplayName(
+        const listed = await deps.budgets.findByDisplayName(
           billingAccountId,
           desired.displayName,
           desired.budgetFilter.projects[0],
         );
-        if (current) {
+        if (listed && budgetIsOwnedBy(listed, owner, { scopeListed: true })) {
+          current = listed;
           details.adopted = true;
         } else {
-          if (known) details.recreated = true; // deleted outside the plugin
           current = await deps.budgets.create(billingAccountId, desired);
         }
         details.budget = current.name;
-        await deps.store.setBudgetResource(target.projectId, current.name!);
+        const recorded = await deps.store.setBudgetResource(
+          target.projectId,
+          current.name!,
+          known ?? null,
+        );
+        if (!recorded) {
+          throw new GcpCoreError(
+            'CONFLICT',
+            `the recorded budget of ${target.projectId} changed during the sync`,
+          );
+        }
         if (!details.adopted) return current.name;
       }
       const name = current.name ?? known!;

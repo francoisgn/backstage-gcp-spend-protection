@@ -133,6 +133,56 @@ export function buildBudget(target: BudgetTarget): CloudBillingBudget {
   };
 }
 
+const ACCOUNT_ID = /^[A-Za-z0-9-]+$/;
+const BUDGET_NAME =
+  /^billingAccounts\/([A-Za-z0-9-]+)\/budgets\/[A-Za-z0-9_-]+$/;
+
+/**
+ * The bare billing account id of `<id>`, `billingAccounts/<id>` or a budget name `billingAccounts/<id>/budgets/<b>`,
+ * or undefined when the value is none of these.
+ * @public
+ */
+export function billingAccountIdOf(
+  value: string | undefined,
+): string | undefined {
+  if (!value) return undefined;
+  const budget = BUDGET_NAME.exec(value);
+  if (budget) return budget[1];
+  const id = value.startsWith('billingAccounts/')
+    ? value.slice('billingAccounts/'.length)
+    : value;
+  return ACCOUNT_ID.test(id) ? id : undefined;
+}
+
+/**
+ * Whether the plugin may write `budget` as the budget of a project: it belongs to the project's billing account and
+ * tracks exactly that project (`projects/<id>` or `projects/<number>`). A budget recorded or found for a project is
+ * checked with this before any update, so a budget of another account or another scope is never rewritten.
+ * `scopeListed`: the budget came from `budgets.list` with the project's `scope`, which vouches for the project when
+ * its number is unknown (the API may report the filter by number); never for the account or for a wider filter.
+ * @public
+ */
+export function budgetIsOwnedBy(
+  budget: CloudBillingBudget,
+  owner: {
+    billingAccountId: string;
+    projectId: string;
+    projectNumber?: string;
+  },
+  options: { scopeListed?: boolean } = {},
+): boolean {
+  const name = budget.name ? BUDGET_NAME.exec(budget.name) : null;
+  if (!name || name[1] !== billingAccountIdOf(owner.billingAccountId)) {
+    return false;
+  }
+  const projects = budget.budgetFilter?.projects ?? [];
+  if (projects.length !== 1) return false;
+  const scopes = [`projects/${owner.projectId}`];
+  if (owner.projectNumber) scopes.push(`projects/${owner.projectNumber}`);
+  if (scopes.includes(projects[0])) return true;
+  return Boolean(options.scopeListed && !owner.projectNumber);
+}
+
 const sameMoney = (a?: Money, b?: Money) =>
   !!a &&
   !!b &&

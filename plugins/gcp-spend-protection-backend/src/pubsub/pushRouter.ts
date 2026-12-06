@@ -4,12 +4,18 @@
  * per https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications (read 2026-12-06): the data
  * carries `budgetDisplayName`, the attributes `billingAccountId` and `budgetId`.
  *
- * A notification is tied to a project by its budget id. A budget the plugin did not create itself (`mutationMode:
- * gitops`: the adopter's IaC applies the budget file) is tied by its display name, `gcp-spend-protection <project-id>`,
- * on its first notification, and its id is recorded (issue #16).
+ * A notification is tied to a project by its budget id. In `mutationMode: api` only the budget-sync job records a
+ * budget id (the budget it created or found by its own scoped list); a notification never does. In `mutationMode:
+ * gitops` the adopter's IaC applies the budget file, so a budget the plugin does not know by id is tied by its display
+ * name, `gcp-spend-protection <project-id>`, on its first notification, and its id is recorded (issue #16), only when:
+ * the notification names a billing account, that account is the project's (`gcpSpendProtection.billingAccountId`, or
+ * gcp-core's project data; neither known: nothing is learned), the id was never tied to the project before (two
+ * budgets with one display name never flip the recorded id), and the recorded value is still the one read
+ * (compare-and-set).
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import {
+  billingAccountIdOf,
   BudgetNotification,
   budgetNotificationToSignals,
   parseBudgetNotification,
@@ -29,39 +35,75 @@ export interface PushDeps {
     | 'findPolicyByBudgetId'
     | 'getPolicy'
     | 'setBudgetResource'
+    | 'budgetWasTiedTo'
     | 'recordBudgetNotification'
   >;
-  /** `gcpSpendProtection.mutationMode`: in gitops the IaC owns the budget, so a newer id replaces the recorded one. */
+  /** `gcpSpendProtection.mutationMode`: only gitops ties a budget to its project from a notification. */
   mutationMode: 'api' | 'gitops';
-  /** `gcpSpendProtection.billingAccountId`: when set, a budget of another billing account is never tied to a project. */
+  /** `gcpSpendProtection.billingAccountId`: the account a learned budget must belong to. */
   billingAccountId?: string;
+  /** The project's billing account from gcp-core, used when `billingAccountId` is not configured. */
+  lookupProject(
+    projectId: string,
+  ): Promise<{ billingAccountId?: string } | undefined>;
   now: () => Date;
 }
 
 const RESOURCE_ID = /^[A-Za-z0-9_-]+$/;
 
-/** Ties a budget the plugin does not know by id to its project through its display name, and records its id. */
+/** The billing account a budget of the project must belong to, or undefined when it cannot be checked. */
+async function expectedAccount(
+  deps: PushDeps,
+  projectId: string,
+): Promise<string | undefined> {
+  if (deps.billingAccountId) return billingAccountIdOf(deps.billingAccountId);
+  try {
+    return billingAccountIdOf(
+      (await deps.lookupProject(projectId))?.billingAccountId,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** gitops only: ties a budget the plugin does not know by id to its project through its display name. */
 async function learnBudget(
   deps: PushDeps,
   n: BudgetNotification,
 ): Promise<ProjectPolicy | undefined> {
+  if (deps.mutationMode !== 'gitops') return undefined;
   const projectId = projectIdFromBudgetDisplayName(n.budgetDisplayName);
-  const account = n.billingAccountId ?? deps.billingAccountId;
-  if (!projectId || !account) return undefined;
-  if (deps.billingAccountId && account !== deps.billingAccountId) {
-    return undefined;
-  }
-  if (!RESOURCE_ID.test(account) || !RESOURCE_ID.test(n.budgetId)) {
+  const account = billingAccountIdOf(n.billingAccountId);
+  if (!projectId || !account || !RESOURCE_ID.test(n.budgetId)) {
     return undefined;
   }
   const policy = await deps.store.getPolicy(projectId);
   if (!policy) return undefined;
-  // In api mode the plugin manages the budget it recorded: another budget with the same name never replaces it.
-  if (policy.budgetResourceName && deps.mutationMode !== 'gitops') {
+  const expected = await expectedAccount(deps, projectId);
+  if (account !== expected) {
+    deps.logger.info(
+      `Budget ${n.budgetId} not tied to ${projectId}: ${
+        expected ? 'another billing account' : 'no billing account to check'
+      }`,
+    );
+    return undefined;
+  }
+  if (
+    policy.budgetResourceName &&
+    (await deps.store.budgetWasTiedTo(projectId, n.budgetId))
+  ) {
+    deps.logger.warn(
+      `Budget ${n.budgetId} carries the display name of ${projectId} but was replaced by ${policy.budgetResourceName}: two budgets share the name, delete or import the older one`,
+    );
     return undefined;
   }
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
-  await deps.store.setBudgetResource(projectId, name);
+  const set = await deps.store.setBudgetResource(
+    projectId,
+    name,
+    policy.budgetResourceName,
+  );
+  if (!set) return undefined; // recorded meanwhile by another writer: theirs stands
   deps.logger.info(
     `Budget ${n.budgetId} tied to ${projectId} by its display name`,
   );

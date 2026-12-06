@@ -103,7 +103,12 @@ applies budgets. **Do**:
    protected branch, never a key. Keep the file's `displayName`
    (`gcp-spend-protection <project-id>`) as the budget's display name: the plugin never sees the id of a budget your
    pipeline creates, so it ties the budget's first Pub/Sub notification to the project by that name and records its
-   id (when `gcpSpendProtection.billingAccountId` is set, only for a budget of that billing account).
+   id, only when the notification's billing account is the project's: `gcpSpendProtection.billingAccountId`, or else
+   the billing account gcp-core reports for the project. With neither, nothing is tied (the notifications are
+   stored without an alert): set `billingAccountId` in gitops mode. **Never keep two budgets with the same display
+   name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
+   your IaC or delete it. The newest id replaces the recorded one, and an id once replaced is never tied again (it is
+   named in a backend warning).
 4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
    never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
    right beyond that repository.
@@ -129,7 +134,9 @@ the next attempt opens a new one.
   mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
   `mutationMode: api` it creates or updates one budget per project (state `SYNCED`; a failure is retried with a
   growing delay, 5 minutes up to 6 hours; before creating it looks for the project's budget by display name,
-  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated);
+  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated;
+  it updates a budget only when it is on the resolved billing account and tracks that one project, otherwise it
+  leaves that budget untouched and creates the project's own);
   with `mutationMode: gitops` it opens one change request (state `AWAITING_MERGE`, then `SYNCED` once merged,
   `REFUSED` once closed without merge; a GitOps provider error is `FAILED`, retried with the same delays, and named
   in the job run). The backend refuses to start in `mode: active` with gcp-core shadow
@@ -148,9 +155,10 @@ the next attempt opens a new one.
   where the environment allows it, with its impact warning and confirmation).
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice. A notification of a
-  budget the plugin does not know by id, whose display name is `gcp-spend-protection <project-id>` of a configured
-  project, is tied to that project (gitops: always, the newest id wins; api: only while the project has no budget
-  recorded); any other unknown budget is stored without an alert.
+  budget the plugin does not know by id is tied to a project only in `mutationMode: gitops`, by its display name
+  `gcp-spend-protection <project-id>` of a configured project and the project's billing account (phase 5); in
+  `mutationMode: api` only the `budget-sync` job records a budget, so a notification that arrives before the first
+  sync is stored without an alert. Any other unknown budget is stored without an alert.
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL
   advisory lock) and records the export freshness; the job summary is logged. Each query is capped by
   `billingExport.maxBytesBilled`; a run that reaches the 100 000-row limit fails (see the job runs) rather than

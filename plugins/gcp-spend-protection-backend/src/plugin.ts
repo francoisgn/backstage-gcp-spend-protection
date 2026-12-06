@@ -122,6 +122,20 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           },
         };
 
+        // Project number and billing account from gcp-core's inventory; undefined when unknown or unavailable.
+        const lookupProject = async (projectId: string) => {
+          try {
+            return (await deps.gcpCore.inventory.listProjects()).find(
+              p => p.projectId === projectId,
+            );
+          } catch {
+            logger.warn(
+              `gcp-core inventory unavailable; ${projectId} has no project number or billing account from it`,
+            );
+            return undefined;
+          }
+        };
+
         const router = Router();
         router.get('/v1/health', (_req, res) => {
           res.json({ status: 'ok' });
@@ -158,6 +172,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 store,
                 mutationMode: config?.mutationMode ?? 'api',
                 billingAccountId: config?.billingAccountId,
+                lookupProject,
                 verify: createOidcVerifier({
                   audience: pubsub.expectedAudience,
                   serviceAccountEmail: pubsub.expectedServiceAccount,
@@ -221,18 +236,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   audit,
                   config,
                   coreShadowMode: gcpCore.settings.shadowMode,
-                  lookupProject: async projectId => {
-                    try {
-                      return (await gcpCore.inventory.listProjects()).find(
-                        p => p.projectId === projectId,
-                      );
-                    } catch {
-                      logger.warn(
-                        `${BUDGET_SYNC_JOB}: gcp-core inventory unavailable; ${projectId} is scoped by its id`,
-                      );
-                      return undefined;
-                    }
-                  },
+                  lookupProject,
                   logger,
                   now: () => new Date(),
                 }),

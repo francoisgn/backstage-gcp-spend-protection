@@ -4,6 +4,8 @@ import {
   budgetFileSchema,
   budgetNeedsUpdate,
   budgetPath,
+  budgetIsOwnedBy,
+  billingAccountIdOf,
   generateContractSchemas,
   buildBudget,
   projectIdFromBudgetDisplayName,
@@ -228,4 +230,122 @@ describe('projectIdFromBudgetDisplayName (inverse of budgetDisplayName)', () => 
   ])('ignores %p (not a name this plugin writes)', name => {
     expect(projectIdFromBudgetDisplayName(name)).toBeUndefined();
   });
+});
+
+describe('budgetIsOwnedBy (a budget the plugin may write for a project)', () => {
+  const ACCOUNT = '000000-000000-000000';
+  const owner = {
+    billingAccountId: ACCOUNT,
+    projectId: 'demo-project-001',
+    projectNumber: PROJECT_NUMBER,
+  };
+  const budget = (name: string, projects: string[]) => ({
+    ...buildBudget({
+      projectId: 'demo-project-001',
+      amount: 1,
+      currency: 'EUR',
+    }),
+    name,
+    budgetFilter: { projects },
+  });
+  const mine = `billingAccounts/${ACCOUNT}/budgets/b-1`;
+
+  it.each([
+    ['the project id', ['projects/demo-project-001']],
+    ['the project number', [`projects/${PROJECT_NUMBER}`]],
+  ])('accepts a budget of the account scoped to %s only', (_c, projects) => {
+    expect(budgetIsOwnedBy(budget(mine, projects), owner)).toBe(true);
+  });
+
+  it.each([
+    [
+      'another billing account',
+      'billingAccounts/111111-111111-111111/budgets/b-1',
+      ['projects/demo-project-001'],
+    ],
+    [
+      'an account whose id only starts the same',
+      `billingAccounts/${ACCOUNT}0/budgets/b-1`,
+      ['projects/demo-project-001'],
+    ],
+    ['another project', mine, ['projects/other-project-9']],
+    [
+      'this project and another one',
+      mine,
+      ['projects/demo-project-001', 'projects/other-project-9'],
+    ],
+    ['no project (the whole account)', mine, []],
+    [
+      'a malformed name',
+      `billingAccounts/${ACCOUNT}/budgets/../b-1`,
+      ['projects/demo-project-001'],
+    ],
+  ])('refuses %s', (_c, name, projects) => {
+    expect(budgetIsOwnedBy(budget(name, projects), owner)).toBe(false);
+  });
+
+  it('refuses a budget without a name or a filter', () => {
+    const { name: _n, ...unnamed } = budget(mine, [
+      'projects/demo-project-001',
+    ]);
+    expect(budgetIsOwnedBy(unnamed as any, owner)).toBe(false);
+    expect(
+      budgetIsOwnedBy(
+        { ...budget(mine, []), budgetFilter: undefined } as any,
+        owner,
+      ),
+    ).toBe(false);
+  });
+
+  it('without a project number, accepts any single project only when the scoped list vouched for it', () => {
+    const numbered = budget(mine, [`projects/${PROJECT_NUMBER}`]);
+    const noNumber = {
+      billingAccountId: ACCOUNT,
+      projectId: 'demo-project-001',
+    };
+    expect(budgetIsOwnedBy(numbered, noNumber)).toBe(false);
+    expect(budgetIsOwnedBy(numbered, noNumber, { scopeListed: true })).toBe(
+      true,
+    );
+    // The list vouches for the project, never for the account or for a budget of several projects.
+    expect(
+      budgetIsOwnedBy(
+        budget(mine, [
+          `projects/${PROJECT_NUMBER}`,
+          'projects/other-project-9',
+        ]),
+        noNumber,
+        { scopeListed: true },
+      ),
+    ).toBe(false);
+    expect(
+      budgetIsOwnedBy(
+        budget('billingAccounts/111111-111111-111111/budgets/b-1', [
+          `projects/${PROJECT_NUMBER}`,
+        ]),
+        noNumber,
+        { scopeListed: true },
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('billingAccountIdOf', () => {
+  it.each([
+    ['000000-000000-000000', '000000-000000-000000'],
+    ['billingAccounts/000000-000000-000000', '000000-000000-000000'],
+    [
+      'billingAccounts/000000-000000-000000/budgets/b-1',
+      '000000-000000-000000',
+    ],
+  ])('reads the account id of %s', (value, id) => {
+    expect(billingAccountIdOf(value)).toBe(id);
+  });
+
+  it.each([[undefined], [''], ['x/../y'], ['billingAccounts/'], ['0000 0000']])(
+    'refuses %s',
+    value => {
+      expect(billingAccountIdOf(value)).toBeUndefined();
+    },
+  );
 });

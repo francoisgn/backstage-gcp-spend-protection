@@ -281,12 +281,16 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       let failOnce = true;
       const flakyStore = {
         ...store,
-        setBudgetResource: async (projectId: string, name: string) => {
+        setBudgetResource: async (
+          projectId: string,
+          name: string,
+          expected?: string | null,
+        ) => {
           if (failOnce) {
             failOnce = false;
             throw new Error('connection terminated');
           }
-          return store.setBudgetResource(projectId, name);
+          return store.setBudgetResource(projectId, name, expected);
         },
       };
       const first = await runBudgetSync({ ...base, store: flakyStore });
@@ -305,6 +309,116 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       expect(
         (await store.getPolicy('demo-project-001'))?.budgetResourceName,
       ).toBe(only.name);
+    });
+
+    describe("a recorded or listed budget is written only when it is the project's own", () => {
+      const foreign = (
+        budgets: ReturnType<typeof createSimulatedBudgetsClient>,
+        name: string,
+        projects: string[],
+        displayName = 'gcp-spend-protection demo-project-001',
+      ) => {
+        budgets.budgets.set(name, {
+          name,
+          etag: 'e-foreign',
+          displayName,
+          budgetFilter: { projects },
+          amount: {
+            specifiedAmount: { currencyCode: 'EUR', units: '42', nanos: 0 },
+          },
+          thresholdRules: [],
+        });
+      };
+      const record = async (name: string) => {
+        await store.setBudgetResource('demo-project-001', name);
+      };
+
+      it.each([
+        [
+          'another scope on the billing account',
+          `billingAccounts/${ACCOUNT}/budgets/zzz`,
+          ['projects/other-project-9'],
+        ],
+        [
+          'a scope wider than the project',
+          `billingAccounts/${ACCOUNT}/budgets/zzz`,
+          ['projects/demo-project-001', 'projects/other-project-9'],
+        ],
+        [
+          'another billing account',
+          'billingAccounts/999999-999999-999999/budgets/zzz',
+          ['projects/demo-project-001'],
+        ],
+      ])(
+        'a recorded budget of %s is never patched; the project gets its own budget, recorded',
+        async (_c, name, projects) => {
+          await savePolicy('demo-project-001', 500, T0);
+          const { base, budgets } = deps();
+          foreign(budgets, name, projects);
+          await record(name);
+          const before = JSON.stringify(budgets.budgets.get(name));
+          const summary = await runBudgetSync(base);
+          expect(summary).toMatchObject({ synced: 1, failed: 0 });
+          expect(budgets.calls.filter(c => c === `patch ${name}`)).toEqual([]);
+          // Not even read on another billing account.
+          expect(budgets.calls.filter(c => c.includes('999999'))).toEqual([]);
+          expect(JSON.stringify(budgets.budgets.get(name))).toBe(before);
+          const own = (await store.getPolicy('demo-project-001'))
+            ?.budgetResourceName;
+          expect(own).not.toBe(name);
+          expect(own).toMatch(new RegExp(`^billingAccounts/${ACCOUNT}/`));
+          expect(budgets.budgets.get(own!)?.budgetFilter.projects).toEqual([
+            'projects/demo-project-001',
+          ]);
+        },
+      );
+
+      it('a listed budget of the display name that tracks more than the project is never adopted nor patched', async () => {
+        await savePolicy('demo-project-001', 500, T0);
+        const { base, budgets } = deps();
+        const name = `billingAccounts/${ACCOUNT}/budgets/shared`;
+        foreign(budgets, name, [
+          'projects/demo-project-001',
+          'projects/other-project-9',
+        ]);
+        await runBudgetSync(base);
+        expect(budgets.calls.filter(c => c === `patch ${name}`)).toEqual([]);
+        expect(budgets.budgets.get(name)?.amount.specifiedAmount?.units).toBe(
+          '42',
+        );
+        expect(
+          (await store.getPolicy('demo-project-001'))?.budgetResourceName,
+        ).not.toBe(name);
+      });
+
+      it('a listed budget reported by project number is adopted when gcp-core does not know the number', async () => {
+        await savePolicy('demo-project-001', 500, T0);
+        const { base, budgets } = deps();
+        const name = `billingAccounts/${ACCOUNT}/budgets/by-number`;
+        foreign(budgets, name, [`projects/${10 ** 11 + 7}`]);
+        // The list is scoped server-side: the simulated one matches the scope the job asks for.
+        budgets.findByDisplayName = async () => budgets.budgets.get(name);
+        await runBudgetSync(base);
+        expect(budgets.calls.filter(c => c.startsWith('create'))).toEqual([]);
+        expect(
+          (await store.getPolicy('demo-project-001'))?.budgetResourceName,
+        ).toBe(name);
+      });
+
+      it('a budget recorded by another writer during the run is kept, and the run fails the project', async () => {
+        await savePolicy('demo-project-001', 500, T0);
+        const { base, budgets } = deps();
+        const create = budgets.create.bind(budgets);
+        budgets.create = async (a, b) => {
+          await record(`billingAccounts/${ACCOUNT}/budgets/other-writer`);
+          return create(a, b);
+        };
+        const summary = await runBudgetSync(base);
+        expect(summary).toMatchObject({ failed: 1 });
+        expect(
+          (await store.getPolicy('demo-project-001'))?.budgetResourceName,
+        ).toBe(`billingAccounts/${ACCOUNT}/budgets/other-writer`);
+      });
     });
 
     it('fails clearly without a billing account (config or gcp-core)', async () => {

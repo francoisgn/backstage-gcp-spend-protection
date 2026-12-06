@@ -96,6 +96,76 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
     ).toBe('billingAccounts/<billing-account-id>/budgets/b-456');
   });
 
+  it('records a budget resource only over the value the caller read (compare-and-set)', async () => {
+    await store.upsertPolicy({
+      projectId: 'demo-project-cas',
+      environment: 'env-a',
+      monthlyThreshold: 1000,
+      currency: 'EUR',
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+      enforcementProvider: null,
+      pacingEnabled: true,
+      pacingConfig: null,
+      budgetResourceName: null,
+      updatedBy: 'owner@example.com',
+      updatedAt: t0,
+    });
+    const a = 'billingAccounts/<billing-account-id>/budgets/b-a';
+    const b = 'billingAccounts/<billing-account-id>/budgets/b-b';
+    expect(await store.setBudgetResource('demo-project-cas', a, null)).toBe(
+      true,
+    );
+    // A writer that read "no budget" before the first one recorded it changes nothing.
+    expect(await store.setBudgetResource('demo-project-cas', b, null)).toBe(
+      false,
+    );
+    expect(
+      (await store.getPolicy('demo-project-cas'))?.budgetResourceName,
+    ).toBe(a);
+    expect(await store.setBudgetResource('demo-project-cas', b, 'x')).toBe(
+      false,
+    );
+    expect(await store.setBudgetResource('demo-project-cas', b, a)).toBe(true);
+    expect((await store.findPolicyByBudgetId('b-b'))?.projectId).toBe(
+      'demo-project-cas',
+    );
+    // Without an expected value the write is unconditional (kept for callers that own the row).
+    expect(await store.setBudgetResource('demo-project-cas', a)).toBe(true);
+    expect(await store.setBudgetResource('nope', a)).toBe(false);
+  });
+
+  it('tells whether a budget id was once tied to a project (its events name the project)', async () => {
+    const event = (
+      messageId: string,
+      projectId: string | null,
+      budgetId: string,
+    ) => ({
+      messageId,
+      projectId,
+      budgetId,
+      costAmount: 1,
+      budgetAmount: 10,
+      thresholdPct: null,
+      kind: 'STATUS',
+      receivedAt: t0,
+    });
+    await store.recordBudgetEvent(
+      event('tied-1', 'demo-project-tied', 'b-old'),
+    );
+    await store.recordBudgetEvent(event('tied-2', null, 'b-unmatched'));
+    expect(await store.budgetWasTiedTo('demo-project-tied', 'b-old')).toBe(
+      true,
+    );
+    expect(
+      await store.budgetWasTiedTo('demo-project-tied', 'b-unmatched'),
+    ).toBe(false);
+    expect(await store.budgetWasTiedTo('other-project', 'b-old')).toBe(false);
+    await knex('spend_budget_events')
+      .whereIn('message_id', ['tied-1', 'tied-2'])
+      .del();
+  });
+
   it('stores a Pub/Sub message once by message_id', async () => {
     const event = {
       messageId: 'm-1',

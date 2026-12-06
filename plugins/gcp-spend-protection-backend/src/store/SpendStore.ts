@@ -100,8 +100,17 @@ export interface SpendStore {
   knownProjectIds(): Promise<string[]>;
   /** Saves a policy. The budget resource name is only set on insert: afterwards only the budget-sync job sets it. */
   upsertPolicy(policy: ProjectPolicy): Promise<void>;
-  /** Records the Cloud Billing budget mirrored for the project (budget-sync job). */
-  setBudgetResource(projectId: string, resourceName: string): Promise<void>;
+  /**
+   * Records the Cloud Billing budget of the project. With `expected` (the value the caller read, `null` for none) it
+   * is a compare-and-set: false, and nothing written, when another writer changed it meanwhile.
+   */
+  setBudgetResource(
+    projectId: string,
+    resourceName: string,
+    expected?: string | null,
+  ): Promise<boolean>;
+  /** Whether a notification of `budgetId` was once tied to `projectId` (a budget id the project used before). */
+  budgetWasTiedTo(projectId: string, budgetId: string): Promise<boolean>;
   findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
   hasBudgetEvent(messageId: string): Promise<boolean>;
   recordBudgetEvent(
@@ -437,13 +446,23 @@ export function createSpendStore(knex: Knex): SpendStore {
           'updated_at',
         ]);
     },
-    async setBudgetResource(projectId, resourceName) {
-      await knex('spend_project_policies')
-        .where({ project_id: projectId })
-        .update({
-          budget_resource_name: resourceName,
-          budget_id: budgetIdOf(resourceName),
-        });
+    async setBudgetResource(projectId, resourceName, expected) {
+      const q = knex('spend_project_policies').where({ project_id: projectId });
+      if (expected === null) q.whereNull('budget_resource_name');
+      else if (expected !== undefined) {
+        q.where({ budget_resource_name: expected });
+      }
+      const n = await q.update({
+        budget_resource_name: resourceName,
+        budget_id: budgetIdOf(resourceName),
+      });
+      return n > 0;
+    },
+    async budgetWasTiedTo(projectId, budgetId) {
+      const r = await knex('spend_budget_events')
+        .where({ project_id: projectId, budget_id: budgetId })
+        .first('message_id');
+      return Boolean(r);
     },
     async findPolicyByBudgetId(budgetId) {
       const r = await knex('spend_project_policies')

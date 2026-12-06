@@ -3,7 +3,22 @@ import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import { Knex } from 'knex';
 import request from 'supertest';
 import { gcpSpendProtectionPlugin } from './plugin';
+import { createSpendStore } from './store/SpendStore';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
+
+// The real verifier checks a Google-signed token; this test token stands for one so the wiring can be exercised.
+const VALID_PUSH = 'Bearer test-valid-push-token';
+jest.mock('./pubsub/oidcVerifier', () => {
+  const actual = jest.requireActual('./pubsub/oidcVerifier');
+  return {
+    ...actual,
+    createOidcVerifier: (options: unknown) => {
+      const real = actual.createOidcVerifier(options);
+      return async (header?: string) =>
+        header === VALID_PUSH ? { ok: true } : real(header);
+    },
+  };
+});
 
 const user = (email?: string) => ({
   apiVersion: 'backstage.io/v1alpha1',
@@ -88,6 +103,109 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       .send({});
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('UNAUTHENTICATED');
+  });
+
+  describe('budget push wiring: mutation mode and account check from the configuration and gcp-core', () => {
+    // demo-search-dev is a project of gcp-core's simulated inventory, on its simulated billing account.
+    const PROJECT = 'demo-search-dev';
+    const SIM_ACCOUNT = '000000-000000-000000';
+    const pubsub = {
+      enabled: true,
+      expectedAudience:
+        'https://backstage.example.com/api/gcp-spend-protection/v1/pubsub/budget',
+      expectedServiceAccount: 'push-sa@example.com',
+    };
+    const notify = (server: any, account: string, messageId: string) =>
+      request(server)
+        .post('/api/gcp-spend-protection/v1/pubsub/budget')
+        .set('authorization', VALID_PUSH)
+        .send({
+          message: {
+            data: Buffer.from(
+              JSON.stringify({
+                budgetDisplayName: `gcp-spend-protection ${PROJECT}`,
+                costAmount: 910,
+                costIntervalStart: '2026-11-01T00:00:00Z',
+                budgetAmount: 1000,
+                budgetAmountType: 'SPECIFIED_AMOUNT',
+                alertThresholdExceeded: 0.9,
+                currencyCode: 'EUR',
+              }),
+            ).toString('base64'),
+            attributes: {
+              budgetId: 'iac-budget-1',
+              billingAccountId: account,
+              schemaVersion: '1.0',
+            },
+            messageId,
+          },
+        });
+    const recorded = async () =>
+      (await createSpendStore(knex).getPolicy(PROJECT))?.budgetResourceName;
+
+    beforeEach(async () => {
+      await knex('spend_project_policies').where({ project_id: PROJECT }).del();
+      await createSpendStore(knex).upsertPolicy({
+        projectId: PROJECT,
+        environment: 'dev',
+        monthlyThreshold: 1000,
+        currency: 'EUR',
+        capMode: 'SOFT',
+        hardCapMarginPct: null,
+        enforcementProvider: null,
+        pacingEnabled: true,
+        pacingConfig: null,
+        budgetResourceName: null,
+        updatedBy: 'owner@example.com',
+        updatedAt: new Date('2026-11-01T00:00:00Z'),
+      });
+    });
+
+    afterAll(async () => {
+      await knex('spend_project_policies').where({ project_id: PROJECT }).del();
+    });
+
+    it('gitops: ties the budget, checked against the billing account gcp-core reports for the project', async () => {
+      const { server } = await start({
+        config: {
+          gcpSpendProtection: { mutationMode: 'gitops', pubsub },
+        },
+      });
+      expect(
+        (await notify(server, '999999-999999-999999', 'wire-1')).status,
+      ).toBe(204);
+      expect(await recorded()).toBeNull();
+      expect((await notify(server, SIM_ACCOUNT, 'wire-2')).status).toBe(204);
+      expect(await recorded()).toBe(
+        `billingAccounts/${SIM_ACCOUNT}/budgets/iac-budget-1`,
+      );
+    });
+
+    it('gitops: the configured billing account wins over gcp-core', async () => {
+      const { server } = await start({
+        config: {
+          gcpSpendProtection: {
+            mutationMode: 'gitops',
+            billingAccountId: '111111-111111-111111',
+            pubsub,
+          },
+        },
+      });
+      await notify(server, SIM_ACCOUNT, 'wire-3');
+      expect(await recorded()).toBeNull();
+      await notify(server, '111111-111111-111111', 'wire-4');
+      expect(await recorded()).toBe(
+        'billingAccounts/111111-111111-111111/budgets/iac-budget-1',
+      );
+    });
+
+    it('api (the default): a notification never ties a budget', async () => {
+      const { server } = await start({
+        config: { gcpSpendProtection: { pubsub } },
+      });
+      expect((await notify(server, SIM_ACCOUNT, 'wire-5')).status).toBe(204);
+      expect(await recorded()).toBeNull();
+    });
   });
 
   it('mounts PUT /v1/projects/:projectId/policy, which refuses any change while no environment is configured', async () => {
