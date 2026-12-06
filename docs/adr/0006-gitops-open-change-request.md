@@ -21,6 +21,9 @@ The `budget-sync` job keeps at most **one** open change request per project and 
   be merged or closed"; nothing new is opened.
 - Once the request is merged or closed, the job proposes the latest saved amount in a new change request (or records
   `SYNCED` when the merged file already holds it).
+- When the request of the **latest** save is closed without merge, the state is `REFUSED` (terminal, the run reports
+  the project failed, nothing is reopened); the next save proposes again. Each attempt opens its own branch, so an
+  attempt whose request could not be recorded never blocks the next one on an existing branch (LOT-002 review).
 
 So the request is **not updated**: the newer amount waits. This deviates from issue #16's error behaviour.
 

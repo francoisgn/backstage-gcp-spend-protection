@@ -107,7 +107,11 @@ applies budgets. **Do**:
    right beyond that repository.
 
 One change request per project is open at a time: a save made while it is open waits and is proposed once it is
-merged or closed (ADR 0006, proposed, #38); the page shows the state and the link.
+merged or closed (ADR 0006, proposed, #38); the page shows the state and the link. Each attempt opens its own branch
+(`gcp-spend/<project-id>-<epoch ms>`). A change request of the latest save **closed without merge** ends in `REFUSED`:
+the run reports the project failed, nothing is reopened, and the next save of the project proposes again. A change
+request opened by a run that could not record it is named in the backend log (it stays open; close it by hand) and
+the next attempt opens a new one.
 
 ## Phase 6. Verify, in shadow mode
 
@@ -122,8 +126,10 @@ merged or closed (ADR 0006, proposed, #38); the page shows the state and the lin
   mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
   `mutationMode: api` it creates or updates one budget per project (state `SYNCED`; a failure is retried with a
   growing delay, 5 minutes up to 6 hours; before creating it looks for the project's budget by display name,
-  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated); with `mutationMode: gitops` it opens one change request (state
-  `AWAITING_MERGE`, then `SYNCED` once merged). The backend refuses to start in `mode: active` with gcp-core shadow
+  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated);
+  with `mutationMode: gitops` it opens one change request (state `AWAITING_MERGE`, then `SYNCED` once merged,
+  `REFUSED` once closed without merge; a GitOps provider error is `FAILED`, retried with the same delays, and named
+  in the job run). The backend refuses to start in `mode: active` with gcp-core shadow
   mode off while gcp-core's clients or GitOps provider are simulated (the error names the key).
 - `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency and environment guardrails;
   `GET /v1/requests` lists only the caller's own exception requests.
