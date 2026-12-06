@@ -81,6 +81,19 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
     );
     expect(await store.findPolicyByBudgetId('b-12')).toBeUndefined();
     expect(await store.getPolicy('nope')).toBeUndefined();
+    // A save that read the policy before the budget-sync job recorded the budget never erases it.
+    await store.setBudgetResource(
+      'demo-project-001',
+      'billingAccounts/<billing-account-id>/budgets/b-456',
+    );
+    await store.upsertPolicy({
+      ...p!,
+      budgetResourceName: null,
+      updatedAt: at(2),
+    });
+    expect(
+      (await store.getPolicy('demo-project-001'))?.budgetResourceName,
+    ).toBe('billingAccounts/<billing-account-id>/budgets/b-456');
   });
 
   it('stores a Pub/Sub message once by message_id', async () => {

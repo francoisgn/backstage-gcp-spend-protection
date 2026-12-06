@@ -97,7 +97,10 @@ export interface SpendStore {
   }): Promise<ThresholdRequest[]>;
   /** Every project with a policy or cached daily costs, sorted, once each (the admin's "all projects"). */
   knownProjectIds(): Promise<string[]>;
+  /** Saves a policy. The budget resource name is only set on insert: afterwards only the budget-sync job sets it. */
   upsertPolicy(policy: ProjectPolicy): Promise<void>;
+  /** Records the Cloud Billing budget mirrored for the project (budget-sync job). */
+  setBudgetResource(projectId: string, resourceName: string): Promise<void>;
   findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
   hasBudgetEvent(messageId: string): Promise<boolean>;
   recordBudgetEvent(
@@ -405,7 +408,28 @@ export function createSpendStore(knex: Knex): SpendStore {
           updated_at: p.updatedAt,
         })
         .onConflict('project_id')
-        .merge();
+        .merge([
+          'environment',
+          'monthly_threshold',
+          'currency',
+          'cap_mode',
+          'hard_cap_margin_pct',
+          'enforcement_provider',
+          'pacing_enabled',
+          'pacing_config_json',
+          'is_capped',
+          'capped_at',
+          'updated_by',
+          'updated_at',
+        ]);
+    },
+    async setBudgetResource(projectId, resourceName) {
+      await knex('spend_project_policies')
+        .where({ project_id: projectId })
+        .update({
+          budget_resource_name: resourceName,
+          budget_id: budgetIdOf(resourceName),
+        });
     },
     async findPolicyByBudgetId(budgetId) {
       const r = await knex('spend_project_policies')

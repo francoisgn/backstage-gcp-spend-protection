@@ -1,0 +1,363 @@
+import { mockServices } from '@backstage/backend-test-utils';
+import {
+  createInMemoryAuditLog,
+  createSimulatedGitOpsProvider,
+} from '@belayline/backstage-plugin-gcp-core-node';
+import {
+  budgetFileSchema,
+  readSpendProtectionConfig,
+  SpendProtectionConfig,
+} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { Knex } from 'knex';
+import { applyMigrations } from '../store/migrations';
+import { createOutboxStore, OutboxStore } from '../store/OutboxStore';
+import { createSpendStore, SpendStore } from '../store/SpendStore';
+import {
+  createTestDatabase,
+  describeWithPostgres,
+} from '../store/testDatabase';
+import { createSimulatedBudgetsClient } from './budgetsClient';
+import { BUDGET_SYNC_JOB, runBudgetSync } from './budgetSyncJob';
+
+const ACCOUNT = '000000-000000-000000';
+const TOPIC = 'projects/demo-project-001/topics/spend-budgets';
+const T0 = new Date('2026-11-10T10:00:00Z');
+const at = (min: number) => new Date(T0.getTime() + min * 60_000);
+
+function config(over: Record<string, unknown> = {}): SpendProtectionConfig {
+  const r = readSpendProtectionConfig({
+    mode: 'active',
+    currency: 'EUR',
+    billingAccountId: ACCOUNT,
+    pubsub: { topic: TOPIC },
+    gitops: { repository: 'platform/budgets' },
+    ...over,
+  });
+  if (!r.configured || r.issues.length) throw new Error(JSON.stringify(r));
+  return r.config;
+}
+
+describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
+  let knex: Knex;
+  let drop: () => Promise<void>;
+  let store: SpendStore;
+  let outbox: OutboxStore;
+  beforeAll(async () => {
+    ({ knex, drop } = await createTestDatabase());
+    await applyMigrations(knex);
+    store = createSpendStore(knex);
+    outbox = createOutboxStore(knex);
+  });
+  afterAll(async () => drop?.());
+  beforeEach(async () => {
+    await knex('spend_budget_sync').del();
+    await knex('spend_project_policies').del();
+  });
+
+  async function savePolicy(projectId: string, threshold: number, when: Date) {
+    const current = await store.getPolicy(projectId);
+    await store.upsertPolicy({
+      projectId,
+      environment: 'env-a',
+      monthlyThreshold: threshold,
+      currency: 'EUR',
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+      enforcementProvider: null,
+      pacingEnabled: true,
+      pacingConfig: null,
+      budgetResourceName: current?.budgetResourceName ?? null,
+      updatedBy: 'owner@example.com',
+      updatedAt: when,
+    });
+    await outbox.queueBudgetSync(projectId, when);
+  }
+
+  function deps(over: Partial<Parameters<typeof runBudgetSync>[0]> = {}) {
+    const budgets = createSimulatedBudgetsClient();
+    const gitops = createSimulatedGitOpsProvider();
+    const audit = createInMemoryAuditLog();
+    return {
+      budgets,
+      gitops,
+      audit,
+      base: {
+        store,
+        outbox,
+        budgets,
+        gitops,
+        audit,
+        config: config(),
+        coreShadowMode: false,
+        lookupProject: async () => ({ projectNumber: undefined }),
+        logger: mockServices.logger.mock(),
+        now: () => at(1),
+        ...over,
+      },
+    };
+  }
+
+  describe('mutationMode: api', () => {
+    it('creates one budget scoped to the project with the spec thresholds, and stores its resource name', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets, audit } = deps();
+      const summary = await runBudgetSync(base);
+      expect(summary).toMatchObject({
+        status: 'succeeded',
+        synced: 1,
+        failed: 0,
+      });
+      const [budget] = [...budgets.budgets.values()];
+      expect(budget.budgetFilter.projects).toEqual([
+        'projects/demo-project-001',
+      ]);
+      expect(
+        budget.thresholdRules.map(r => [r.thresholdPercent, r.spendBasis]),
+      ).toEqual([
+        [0.5, 'CURRENT_SPEND'],
+        [0.9, 'CURRENT_SPEND'],
+        [1.0, 'CURRENT_SPEND'],
+        [1.5, 'CURRENT_SPEND'],
+        [1.0, 'FORECASTED_SPEND'],
+      ]);
+      expect(budget.notificationsRule?.pubsubTopic).toBe(TOPIC);
+      expect(
+        (await store.getPolicy('demo-project-001'))?.budgetResourceName,
+      ).toBe(budget.name);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('SYNCED');
+      expect(audit.entries).toContainEqual(
+        expect.objectContaining({
+          action: 'budget.sync',
+          target: 'demo-project-001',
+          dryRun: false,
+        }),
+      );
+    });
+
+    it('uses the project number when gcp-core knows it', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const number = String(10 ** 11 + 7);
+      const { base, budgets } = deps({
+        lookupProject: async () => ({ projectNumber: number }),
+      });
+      await runBudgetSync(base);
+      expect([...budgets.budgets.values()][0].budgetFilter.projects).toEqual([
+        `projects/${number}`,
+      ]);
+    });
+
+    it('patches the existing budget on a new threshold, and writes nothing when it already matches', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps();
+      await runBudgetSync(base);
+      await savePolicy('demo-project-001', 800, at(2));
+      await runBudgetSync({ ...base, now: () => at(3) });
+      expect(budgets.budgets.size).toBe(1);
+      expect(
+        [...budgets.budgets.values()][0].amount.specifiedAmount?.units,
+      ).toBe('800');
+      await outbox.queueBudgetSync('demo-project-001', at(4));
+      budgets.calls.length = 0;
+      await runBudgetSync({ ...base, now: () => at(5) });
+      expect(budgets.calls.filter(c => c.startsWith('patch'))).toEqual([]);
+    });
+
+    it('shadow mode (plugin or gcp-core): no API call, audited as shadow_skip, state SHADOW', async () => {
+      for (const variant of [
+        { config: config({ mode: 'shadow' }) },
+        { coreShadowMode: true },
+      ]) {
+        await knex('spend_budget_sync').del();
+        await savePolicy('demo-project-001', 500, T0);
+        const { base, budgets, audit } = deps(variant);
+        await runBudgetSync(base);
+        expect(budgets.calls).toEqual([]);
+        expect(audit.entries).toContainEqual(
+          expect.objectContaining({
+            action: 'budget.sync',
+            dryRun: true,
+            details: expect.objectContaining({ outcome: 'shadow_skip' }),
+          }),
+        );
+        expect(
+          (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+        ).toBe('SHADOW');
+      }
+    });
+
+    it('re-reads and retries once on an etag conflict', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps();
+      await runBudgetSync(base);
+      const name = [...budgets.budgets.keys()][0];
+      await savePolicy('demo-project-001', 700, at(2));
+      // Someone edits the budget between our read and our patch, once.
+      const get = budgets.get.bind(budgets);
+      let edits = 0;
+      budgets.get = async n => {
+        const b = await get(n);
+        if (edits++ === 0) budgets.touch(name);
+        return b;
+      };
+      const summary = await runBudgetSync({ ...base, now: () => at(3) });
+      expect(summary).toMatchObject({ synced: 1, failed: 0 });
+      expect(budgets.budgets.get(name)?.amount.specifiedAmount?.units).toBe(
+        '700',
+      );
+    });
+
+    it('fails the project (named in the run) after a second conflict, and retries it later', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps();
+      await runBudgetSync(base);
+      const name = [...budgets.budgets.keys()][0];
+      await savePolicy('demo-project-001', 700, at(2));
+      const get = budgets.get.bind(budgets);
+      budgets.get = async n => {
+        const b = await get(n);
+        budgets.touch(name);
+        return b;
+      };
+      const summary = await runBudgetSync({ ...base, now: () => at(3) });
+      expect(summary).toMatchObject({
+        status: 'failed',
+        failed: 1,
+        failedProjects: ['demo-project-001'],
+      });
+      const [state] = await outbox.budgetSyncStates(['demo-project-001']);
+      expect(state).toMatchObject({ status: 'FAILED', attempts: 1 });
+      expect(state.lastError).toContain('CONFLICT');
+      const runs = await knex('spend_job_runs')
+        .where({ job_name: BUDGET_SYNC_JOB })
+        .orderBy('id', 'desc')
+        .first();
+      expect(runs.status).toBe('failed');
+    });
+
+    it('recreates a budget deleted outside the plugin, audited', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets, audit } = deps();
+      await runBudgetSync(base);
+      const name = [...budgets.budgets.keys()][0];
+      budgets.remove(name);
+      await outbox.queueBudgetSync('demo-project-001', at(2));
+      await runBudgetSync({ ...base, now: () => at(3) });
+      expect(budgets.budgets.size).toBe(1);
+      const recreated = [...budgets.budgets.keys()][0];
+      expect(recreated).not.toBe(name);
+      expect(
+        (await store.getPolicy('demo-project-001'))?.budgetResourceName,
+      ).toBe(recreated);
+      expect(audit.entries).toContainEqual(
+        expect.objectContaining({
+          action: 'budget.sync',
+          details: expect.objectContaining({ recreated: true }),
+        }),
+      );
+    });
+
+    it('fails clearly without a billing account (config or gcp-core)', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps({
+        config: config({ billingAccountId: undefined }),
+      });
+      const summary = await runBudgetSync(base);
+      expect(summary).toMatchObject({ failed: 1 });
+      expect(budgets.calls).toEqual([]);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].lastError,
+      ).toContain('billing account');
+    });
+
+    it('never reads a project saved again during the run as synced', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps();
+      const create = budgets.create.bind(budgets);
+      budgets.create = async (a, b) => {
+        await outbox.queueBudgetSync('demo-project-001', at(2));
+        return create(a, b);
+      };
+      await runBudgetSync(base);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('PENDING');
+    });
+  });
+
+  describe('mutationMode: gitops', () => {
+    const gitopsConfig = () => config({ mutationMode: 'gitops' });
+
+    it('opens one change request with the budget file, keeps its link, and is synced once merged', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      await runBudgetSync(base);
+      expect(gitops.requests).toHaveLength(1);
+      expect(gitops.requests[0]).toMatchObject({
+        repository: 'platform/budgets',
+        actorEmail: 'owner@example.com',
+      });
+      const [state] = await outbox.budgetSyncStates(['demo-project-001']);
+      expect(state.status).toBe('AWAITING_MERGE');
+      expect(state.changeRequest?.url).toBeTruthy();
+      const content = await (async () => {
+        gitops.merge(state.changeRequest!);
+        return gitops.readFile(
+          'platform/budgets',
+          'gcp-spend-budgets/demo-project-001.json',
+        );
+      })();
+      expect(budgetFileSchema.parse(JSON.parse(content!))).toMatchObject({
+        projectId: 'demo-project-001',
+        amount: { units: '500', nanos: 0 },
+        pubsubTopic: TOPIC,
+      });
+      await runBudgetSync({ ...base, now: () => at(12) });
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('SYNCED');
+      expect(gitops.requests).toHaveLength(1);
+    });
+
+    it('does not open a second change request while one is open; proposes the new amount once it is merged', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      await runBudgetSync(base);
+      await savePolicy('demo-project-001', 900, at(2));
+      await runBudgetSync({ ...base, now: () => at(3) });
+      expect(gitops.requests).toHaveLength(1);
+      const [waiting] = await outbox.budgetSyncStates(['demo-project-001']);
+      expect(waiting.status).toBe('PENDING');
+      expect(waiting.lastError).toContain('open change request');
+      gitops.merge(waiting.changeRequest!);
+      await runBudgetSync({ ...base, now: () => at(60) });
+      expect(gitops.requests).toHaveLength(2);
+      expect(JSON.stringify(gitops.requests[1])).toContain('900');
+    });
+
+    it('keeps the change pending and retried when the GitOps provider is down', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      gitops.openChangeRequest = async () => {
+        throw new Error('connect ECONNREFUSED git.example.com');
+      };
+      await runBudgetSync(base);
+      const [state] = await outbox.budgetSyncStates(['demo-project-001']);
+      expect(state).toMatchObject({ status: 'PENDING', attempts: 1 });
+      expect(state.lastError).not.toContain('git.example.com');
+    });
+
+    it('plugin shadow mode: no change request, SHADOW', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({
+        config: config({ mutationMode: 'gitops', mode: 'shadow' }),
+      });
+      await runBudgetSync(base);
+      expect(gitops.requests).toEqual([]);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('SHADOW');
+    });
+  });
+});

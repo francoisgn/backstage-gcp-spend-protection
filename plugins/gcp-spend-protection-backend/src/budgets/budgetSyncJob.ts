@@ -1,0 +1,287 @@
+/**
+ * `budget-sync` job (issues #15, #16): mirrors each saved threshold into one Cloud Billing budget (`mutationMode: api`)
+ * or proposes the project's budget file through gcp-core GitOps (`mutationMode: gitops`). It works from the
+ * `spend_budget_sync` queue: a save queues the project, the job handles what is due, and a result for an older save is
+ * never recorded over a newer one. Shadow mode (the plugin's or gcp-core's) writes nothing and audits `shadow_skip`.
+ *
+ * GitOps: gcp-core can open a change request but not update one. While the project's change request is open, a newer
+ * amount waits (state PENDING, the open request named) and is proposed once that request is merged or closed
+ * (docs/adr/0006-gitops-open-change-request.md).
+ */
+import { LoggerService } from '@backstage/backend-plugin-api';
+import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
+import {
+  AuditLog,
+  GcpGitOpsProvider,
+  replaceFileMutation,
+  shadowWrite,
+  stableJson,
+} from '@belayline/backstage-plugin-gcp-core-node';
+import {
+  BudgetTarget,
+  budgetNeedsUpdate,
+  budgetPath,
+  buildBudget,
+  buildBudgetFile,
+  SpendProtectionConfig,
+} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import type {
+  BudgetSyncOutcome,
+  BudgetSyncState,
+  OutboxStore,
+} from '../store/OutboxStore';
+import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
+import { errorSummary } from '../util/errorSummary';
+import type { BudgetsClient } from './budgetsClient';
+
+export const BUDGET_SYNC_JOB = 'budget-sync';
+/** Projects handled per run; the rest wait for the next run. */
+export const BUDGET_SYNC_BATCH = 50;
+const ACTOR = 'gcp-spend-protection';
+
+export interface BudgetSyncDeps {
+  store: Pick<
+    SpendStore,
+    'getPolicy' | 'setBudgetResource' | 'startJobRun' | 'finishJobRun'
+  >;
+  outbox: Pick<OutboxStore, 'dueBudgetSyncs' | 'finishBudgetSync'>;
+  budgets: BudgetsClient;
+  gitops: GcpGitOpsProvider;
+  audit: AuditLog;
+  config: SpendProtectionConfig;
+  /** `gcpCore.settings.shadowMode`. */
+  coreShadowMode: boolean;
+  /** Project number and billing account from gcp-core, when it knows them. */
+  lookupProject(
+    projectId: string,
+  ): Promise<{ projectNumber?: string; billingAccountId?: string } | undefined>;
+  logger: LoggerService;
+  now: () => Date;
+}
+
+export type BudgetSyncSummary =
+  | {
+      status: 'succeeded' | 'failed';
+      synced: number;
+      shadow: number;
+      waiting: number;
+      failed: number;
+      failedProjects: string[];
+    }
+  | { status: 'failed'; error: string };
+
+export async function runBudgetSync(
+  deps: BudgetSyncDeps,
+): Promise<BudgetSyncSummary> {
+  const runId = await deps.store.startJobRun(BUDGET_SYNC_JOB, deps.now());
+  try {
+    const shadow = deps.config.mode !== 'active' || deps.coreShadowMode;
+    const due = await deps.outbox.dueBudgetSyncs(
+      deps.now(),
+      BUDGET_SYNC_BATCH,
+      { includeShadow: !shadow },
+    );
+    const counts = { synced: 0, shadow: 0, waiting: 0, failed: 0 };
+    const failedProjects: string[] = [];
+    for (const row of due) {
+      let outcome: BudgetSyncOutcome;
+      try {
+        outcome = await syncOne(deps, row, shadow);
+      } catch (e) {
+        outcome = { status: 'FAILED', error: errorSummary(e) };
+      }
+      const recorded = await deps.outbox.finishBudgetSync(
+        row,
+        outcome,
+        deps.now(),
+      );
+      if (!recorded) continue; // saved again meanwhile: the newer save is handled next run
+      if (outcome.status === 'SYNCED') counts.synced++;
+      else if (outcome.status === 'SHADOW') counts.shadow++;
+      else if (outcome.status === 'FAILED') {
+        counts.failed++;
+        failedProjects.push(row.projectId);
+        deps.logger.warn(
+          `${BUDGET_SYNC_JOB}: ${row.projectId} failed: ${outcome.error}`,
+        );
+      } else counts.waiting++;
+    }
+    const status: 'succeeded' | 'failed' =
+      counts.failed > 0 ? 'failed' : 'succeeded';
+    const summary = { status, ...counts, failedProjects };
+    await deps.store.finishJobRun(runId, status, deps.now(), summary);
+    return summary;
+  } catch (e) {
+    const error = errorSummary(e);
+    deps.logger.error(`${BUDGET_SYNC_JOB} failed: ${error}`);
+    await deps.store.finishJobRun(runId, 'failed', deps.now(), { error });
+    return { status: 'failed', error };
+  }
+}
+
+async function syncOne(
+  deps: BudgetSyncDeps,
+  row: BudgetSyncState,
+  shadow: boolean,
+): Promise<BudgetSyncOutcome> {
+  const policy = await deps.store.getPolicy(row.projectId);
+  if (!policy) return { status: 'SYNCED' }; // nothing to mirror
+  const currency = policy.currency ?? deps.config.currency;
+  if (!currency) {
+    return {
+      status: 'FAILED',
+      error: 'CONFIG_INVALID: no currency (gcpSpendProtection.currency)',
+    };
+  }
+  const project = await deps.lookupProject(row.projectId);
+  const target: BudgetTarget = {
+    projectId: row.projectId,
+    projectNumber: project?.projectNumber,
+    amount: policy.monthlyThreshold,
+    currency,
+    topic: deps.config.pubsub.topic,
+  };
+  return deps.config.mutationMode === 'gitops'
+    ? syncGitOps(deps, row, policy, target, shadow)
+    : syncApi(deps, policy, target, project?.billingAccountId, shadow);
+}
+
+async function syncApi(
+  deps: BudgetSyncDeps,
+  policy: ProjectPolicy,
+  target: BudgetTarget,
+  projectBillingAccount: string | undefined,
+  shadow: boolean,
+): Promise<BudgetSyncOutcome> {
+  const billingAccountId =
+    deps.config.billingAccountId ?? projectBillingAccount;
+  if (!billingAccountId) {
+    return {
+      status: 'FAILED',
+      error:
+        'CONFIG_INVALID: no billing account (gcpSpendProtection.billingAccountId, or gcp-core project data)',
+    };
+  }
+  const desired = buildBudget(target);
+  const details: Record<string, unknown> = {
+    amount: target.amount,
+    currency: target.currency,
+    budget: policy.budgetResourceName,
+  };
+  const result = await shadowWrite({
+    shadowMode: shadow,
+    logger: deps.logger,
+    action: 'budget.sync',
+    target: target.projectId,
+    actor: ACTOR,
+    audit: deps.audit,
+    details,
+    write: async () => {
+      const name = policy.budgetResourceName;
+      const current = name ? await deps.budgets.get(name) : undefined;
+      if (!current) {
+        if (name) details.recreated = true; // deleted outside the plugin
+        const created = await deps.budgets.create(billingAccountId, desired);
+        details.budget = created.name;
+        await deps.store.setBudgetResource(target.projectId, created.name!);
+        return created.name;
+      }
+      if (!budgetNeedsUpdate(desired, current)) return current.name;
+      try {
+        await deps.budgets.patch({
+          ...desired,
+          name: name!,
+          etag: current.etag,
+        });
+      } catch (e) {
+        if (!(e instanceof GcpCoreError && e.code === 'CONFLICT')) throw e;
+        // Changed between our read and our write: read again, retry once.
+        const fresh = await deps.budgets.get(name!);
+        if (!fresh) throw e;
+        try {
+          await deps.budgets.patch({
+            ...desired,
+            name: name!,
+            etag: fresh.etag,
+          });
+        } catch (again) {
+          if (again instanceof GcpCoreError && again.code === 'CONFLICT') {
+            throw new GcpCoreError(
+              'CONFLICT',
+              `the budget of ${target.projectId} changed twice during the sync`,
+            );
+          }
+          throw again;
+        }
+      }
+      return name;
+    },
+  });
+  return { status: result.executed ? 'SYNCED' : 'SHADOW' };
+}
+
+async function syncGitOps(
+  deps: BudgetSyncDeps,
+  row: BudgetSyncState,
+  policy: ProjectPolicy,
+  target: BudgetTarget,
+  shadow: boolean,
+): Promise<BudgetSyncOutcome> {
+  const { repository, pathTemplate, baseBranch } = deps.config.gitops;
+  if (!repository) {
+    return {
+      status: 'FAILED',
+      error:
+        'CONFIG_INVALID: gcpSpendProtection.gitops.repository is required in gitops mode',
+    };
+  }
+  try {
+    if (row.changeRequest) {
+      const state = await deps.gitops.getChangeRequestState(row.changeRequest);
+      if (state === 'open') {
+        if (row.status === 'AWAITING_MERGE') {
+          return { status: 'AWAITING_MERGE', changeRequest: row.changeRequest };
+        }
+        return {
+          status: 'PENDING',
+          error: `waiting for the open change request ${row.changeRequest.url} to be merged or closed`,
+        };
+      }
+      if (state === 'merged' && row.status === 'AWAITING_MERGE') {
+        return { status: 'SYNCED' };
+      }
+      // Closed without merge, or merged before a newer save: propose (again) below.
+    }
+    const path = budgetPath(pathTemplate, target.projectId);
+    const content = stableJson(buildBudgetFile(target));
+    const result = await shadowWrite({
+      shadowMode: shadow,
+      logger: deps.logger,
+      action: 'budget.sync',
+      target: target.projectId,
+      actor: ACTOR,
+      audit: deps.audit,
+      details: { amount: target.amount, currency: target.currency, path },
+      write: () =>
+        deps.gitops.openChangeRequest({
+          repository,
+          baseBranch,
+          branch: `gcp-spend/${target.projectId}-${row.requestedAt.getTime()}`,
+          title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
+          description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
+          mutations: [replaceFileMutation(path, content)],
+          actorEmail: policy.updatedBy,
+        }),
+    });
+    if (!result.executed) return { status: 'SHADOW' };
+    const opened = result.result;
+    if (opened.status === 'opened' && opened.changeRequest) {
+      return { status: 'AWAITING_MERGE', changeRequest: opened.changeRequest };
+    }
+    if (opened.status === 'shadow_skip') return { status: 'SHADOW' };
+    return { status: 'SYNCED' }; // no_change: the file already holds this budget
+  } catch (e) {
+    // Provider down or refused: the change stays pending and is retried (issue #16).
+    return { status: 'PENDING', error: errorSummary(e) };
+  }
+}
