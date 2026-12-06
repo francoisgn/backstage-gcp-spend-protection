@@ -6,7 +6,10 @@
  *
  * GitOps: gcp-core can open a change request but not update one. While the project's change request is open, a newer
  * amount waits (state PENDING, the open request named) and is proposed once that request is merged or closed
- * (docs/adr/0006-gitops-open-change-request.md).
+ * (docs/adr/0006-gitops-open-change-request.md). A change request of the latest save closed without merge ends in
+ * REFUSED (terminal, reported as a failure once; a new save proposes again). Each attempt opens its own branch, so an
+ * attempt whose change request could not be recorded is never stuck on "branch exists": the run reports it failed and
+ * the next attempt opens a new request (the unrecorded one stays open and is named in the log).
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
@@ -95,15 +98,25 @@ export async function runBudgetSync(
       } catch (e) {
         outcome = { status: 'FAILED', error: errorSummary(e) };
       }
-      const recorded = await deps.outbox.finishBudgetSync(
-        row,
-        outcome,
-        deps.now(),
-      );
+      let recorded: boolean;
+      try {
+        recorded = await deps.outbox.finishBudgetSync(row, outcome, deps.now());
+      } catch (e) {
+        // The outcome is lost (the row stays as it was and is retried); the other projects of the run go on.
+        const opened =
+          outcome.status === 'AWAITING_MERGE'
+            ? ` (change request ${outcome.changeRequest.url} stays open, unrecorded)`
+            : '';
+        outcome = {
+          status: 'FAILED',
+          error: `result not recorded: ${errorSummary(e)}${opened}`,
+        };
+        recorded = true;
+      }
       if (!recorded) continue; // saved again meanwhile: the newer save is handled next run
       if (outcome.status === 'SYNCED') counts.synced++;
       else if (outcome.status === 'SHADOW') counts.shadow++;
-      else if (outcome.status === 'FAILED') {
+      else if (outcome.status === 'FAILED' || outcome.status === 'REFUSED') {
         counts.failed++;
         failedProjects.push(row.projectId);
         deps.logger.warn(
@@ -274,7 +287,13 @@ async function syncGitOps(
       if (state === 'merged' && row.status === 'AWAITING_MERGE') {
         return { status: 'SYNCED' };
       }
-      // Closed without merge, or merged before a newer save: propose (again) below.
+      if (state === 'closed' && row.status === 'AWAITING_MERGE') {
+        return {
+          status: 'REFUSED',
+          error: `the change request ${row.changeRequest.url} was closed without merge; save the threshold again to propose it again`,
+        };
+      }
+      // The request of an older save was merged or closed: propose the newer save below.
     }
     const path = budgetPath(pathTemplate, target.projectId);
     const content = stableJson(buildBudgetFile(target));
@@ -293,7 +312,8 @@ async function syncGitOps(
         deps.gitops.openChangeRequest({
           repository,
           baseBranch,
-          branch: `gcp-spend/${target.projectId}-${row.requestedAt.getTime()}`,
+          // One branch per attempt: gcp-core refuses an existing branch.
+          branch: `gcp-spend/${target.projectId}-${deps.now().getTime()}`,
           title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
           description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
           mutations: [replaceFileMutation(path, content)],
@@ -308,7 +328,7 @@ async function syncGitOps(
     if (opened.status === 'shadow_skip') return { status: 'SHADOW' };
     return { status: 'SYNCED' }; // no_change: the file already holds this budget
   } catch (e) {
-    // Provider down or refused: the change stays pending and is retried (issue #16).
-    return { status: 'PENDING', error: errorSummary(e) };
+    // Provider down or refused: the project fails in this run and is retried with a growing delay (issue #16).
+    return { status: 'FAILED', error: errorSummary(e) };
   }
 }

@@ -68,6 +68,32 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
       });
     });
 
+    it('REFUSED is terminal (never due again, even with shadow rows) until a new save queues the project', async () => {
+      await outbox.queueBudgetSync('demo-project-004', T0);
+      const due = (await outbox.dueBudgetSyncs(T0, 10)).find(
+        d => d.projectId === 'demo-project-004',
+      )!;
+      await outbox.finishBudgetSync(
+        due,
+        { status: 'REFUSED', error: 'closed without merge' },
+        T0,
+      );
+      const dueIds = async (min: number) =>
+        (
+          await outbox.dueBudgetSyncs(later(min), 100, { includeShadow: true })
+        ).map(d => d.projectId);
+      expect(await dueIds(100_000)).not.toContain('demo-project-004');
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-004']))[0],
+      ).toMatchObject({
+        status: 'REFUSED',
+        attempts: 1,
+        lastError: 'closed without merge',
+      });
+      await outbox.queueBudgetSync('demo-project-004', later(5));
+      expect(await dueIds(5)).toContain('demo-project-004');
+    });
+
     it('keeps the change request of a gitops sync and polls it while it waits for the merge', async () => {
       await outbox.queueBudgetSync('demo-project-003', T0);
       const due = (await outbox.dueBudgetSyncs(T0, 10)).find(

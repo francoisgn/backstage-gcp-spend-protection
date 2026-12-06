@@ -425,16 +425,96 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       expect(JSON.stringify(gitops.requests[1])).toContain('900');
     });
 
-    it('keeps the change pending and retried when the GitOps provider is down', async () => {
+    it('a GitOps provider error fails the project in the run and is retried later (never a silent wait)', async () => {
       await savePolicy('demo-project-001', 500, T0);
       const { base, gitops } = deps({ config: gitopsConfig() });
       gitops.openChangeRequest = async () => {
         throw new Error('connect ECONNREFUSED git.example.com');
       };
-      await runBudgetSync(base);
+      const summary = await runBudgetSync(base);
+      expect(summary).toMatchObject({
+        status: 'failed',
+        failed: 1,
+        failedProjects: ['demo-project-001'],
+      });
       const [state] = await outbox.budgetSyncStates(['demo-project-001']);
-      expect(state).toMatchObject({ status: 'PENDING', attempts: 1 });
+      expect(state).toMatchObject({ status: 'FAILED', attempts: 1 });
       expect(state.lastError).not.toContain('git.example.com');
+    });
+
+    it('a change request closed without merge ends in REFUSED: reported failed once, never reopened until a new save', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      await runBudgetSync(base);
+      const [opened] = await outbox.budgetSyncStates(['demo-project-001']);
+      gitops.close(opened.changeRequest!);
+      const summary = await runBudgetSync({ ...base, now: () => at(12) });
+      expect(summary).toMatchObject({
+        status: 'failed',
+        failed: 1,
+        failedProjects: ['demo-project-001'],
+      });
+      const [refused] = await outbox.budgetSyncStates(['demo-project-001']);
+      expect(refused.status).toBe('REFUSED');
+      expect(refused.lastError).toContain('closed without merge');
+      expect(refused.changeRequest?.url).toBe(opened.changeRequest!.url);
+      for (const min of [60, 600, 6000]) {
+        await runBudgetSync({ ...base, now: () => at(min) });
+      }
+      expect(gitops.requests).toHaveLength(1);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('REFUSED');
+      await savePolicy('demo-project-001', 600, at(7000));
+      await runBudgetSync({ ...base, now: () => at(7001) });
+      expect(gitops.requests).toHaveLength(2);
+      expect(gitops.requests[1].branch).not.toBe(gitops.requests[0].branch);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('AWAITING_MERGE');
+    });
+
+    it('a change request opened but not recorded (store error): the run reports it, the next attempt uses a new branch', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      await savePolicy('demo-project-002', 700, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      let failOnce = true;
+      const flakyOutbox = {
+        ...outbox,
+        finishBudgetSync: async (
+          ...args: Parameters<OutboxStore['finishBudgetSync']>
+        ) => {
+          if (failOnce && args[0].projectId === 'demo-project-001') {
+            failOnce = false;
+            throw new Error('connection terminated');
+          }
+          return outbox.finishBudgetSync(...args);
+        },
+      };
+      const first = await runBudgetSync({ ...base, outbox: flakyOutbox });
+      expect(first).toMatchObject({
+        status: 'failed',
+        failed: 1,
+        failedProjects: ['demo-project-001'],
+      });
+      // The other project of the run is still recorded.
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-002']))[0].status,
+      ).toBe('AWAITING_MERGE');
+      const second = await runBudgetSync({
+        ...base,
+        outbox: flakyOutbox,
+        now: () => at(30),
+      });
+      expect(second).toMatchObject({ failed: 0 });
+      const branches = gitops.requests
+        .filter(r => r.title.includes('demo-project-001'))
+        .map(r => r.branch);
+      expect(branches).toHaveLength(2);
+      expect(new Set(branches).size).toBe(2);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('AWAITING_MERGE');
     });
 
     it('plugin shadow mode: no change request, SHADOW', async () => {

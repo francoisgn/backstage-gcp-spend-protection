@@ -11,7 +11,9 @@ export type BudgetSyncStatus =
   | 'SYNCED'
   | 'FAILED'
   | 'SHADOW'
-  | 'AWAITING_MERGE';
+  | 'AWAITING_MERGE'
+  /** Terminal: the GitOps change request was closed without merge; a new save queues the project again. */
+  | 'REFUSED';
 
 export interface BudgetSyncState {
   projectId: string;
@@ -29,6 +31,7 @@ export type BudgetSyncOutcome =
   | { status: 'SYNCED' | 'SHADOW' }
   | { status: 'FAILED'; error: string }
   | { status: 'AWAITING_MERGE'; changeRequest: GitOpsChangeRequestRef }
+  | { status: 'REFUSED'; error: string }
   /** Nothing to do this run (e.g. the GitOps provider is down): retried later, the attempt is counted. */
   | { status: 'PENDING'; error: string };
 
@@ -128,7 +131,9 @@ export function createOutboxStore(knex: Knex): OutboxStore {
     },
     async finishBudgetSync(due, outcome, now) {
       const attempts =
-        outcome.status === 'FAILED' || outcome.status === 'PENDING'
+        outcome.status === 'FAILED' ||
+        outcome.status === 'PENDING' ||
+        outcome.status === 'REFUSED'
           ? due.attempts + 1
           : 0;
       let next = now;
