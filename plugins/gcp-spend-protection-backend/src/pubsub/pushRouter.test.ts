@@ -37,6 +37,7 @@ const push = (
 function setup(verifyOk = true) {
   const events = new Map<string, unknown>();
   const signals: unknown[] = [];
+  let apply = async (_s: unknown): Promise<void> => {};
   const deps: PushDeps = {
     logger: mockServices.logger.mock(),
     now: () => now,
@@ -65,7 +66,7 @@ function setup(verifyOk = true) {
       },
     },
   };
-  let apply = async (_s: unknown): Promise<void> => {};
+
   const app = express();
   app.use(createPushRouter(deps));
   const failSignals = () => {

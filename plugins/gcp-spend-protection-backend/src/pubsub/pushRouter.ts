@@ -80,12 +80,9 @@ export function createPushRouter(deps: PushDeps): express.Router {
       );
     }
     // The notification carries an actual threshold, a forecast one, both, or none (a status update).
-    const kind =
-      n.alertThresholdExceeded !== undefined
-        ? 'ACTUAL'
-        : n.forecastThresholdExceeded !== undefined
-        ? 'FORECAST'
-        : 'STATUS';
+    let kind = 'STATUS';
+    if (n.alertThresholdExceeded !== undefined) kind = 'ACTUAL';
+    else if (n.forecastThresholdExceeded !== undefined) kind = 'FORECAST';
     const fraction = n.alertThresholdExceeded ?? n.forecastThresholdExceeded;
     // One transaction (store): a redelivery, even concurrent, is a duplicate and raises nothing; a failing signal
     // rolls the event back and answers 500, so Pub/Sub redelivers.
