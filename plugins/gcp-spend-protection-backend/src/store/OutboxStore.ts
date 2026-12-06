@@ -58,6 +58,15 @@ export interface OutboxStore {
     limit: number,
     options?: { includeShadow?: boolean },
   ): Promise<BudgetSyncState[]>;
+  /**
+   * Counts an attempt of `due` and pushes its next attempt back by the retry delay, before any external write: an
+   * attempt whose result is then never recorded backs off instead of being repeated every run. False (nothing
+   * written) when the project was saved again in the meantime.
+   */
+  claimBudgetSync(
+    due: Pick<BudgetSyncState, 'projectId' | 'requestedAt' | 'attempts'>,
+    now: Date,
+  ): Promise<boolean>;
   /** Records the outcome of `due`; false (and nothing written) when the project was saved again in the meantime. */
   finishBudgetSync(
     due: Pick<BudgetSyncState, 'projectId' | 'requestedAt' | 'attempts'>,
@@ -133,6 +142,17 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         .orderBy('next_attempt_at')
         .limit(limit);
       return rows.map(toState);
+    },
+    async claimBudgetSync(due, now) {
+      const attempts = due.attempts + 1;
+      const n = await knex('spend_budget_sync')
+        .where({ project_id: due.projectId, requested_at: due.requestedAt })
+        .update({
+          attempts,
+          next_attempt_at: new Date(now.getTime() + retryDelayMs(attempts)),
+          updated_at: now,
+        });
+      return n > 0;
     },
     async finishBudgetSync(due, outcome, now) {
       const attempts =

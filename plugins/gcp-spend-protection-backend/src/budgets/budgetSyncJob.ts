@@ -9,7 +9,8 @@
  * (docs/adr/0006-gitops-open-change-request.md). A change request of the latest save closed without merge ends in
  * REFUSED (terminal, reported as a failure once; a new save proposes again). Each attempt opens its own branch, so an
  * attempt whose change request could not be recorded is never stuck on "branch exists": the run reports it failed and
- * the next attempt opens a new request (the unrecorded one stays open and is named in the log).
+ * the next attempt, after the retry delay (each attempt is claimed before it writes), opens a new request (the
+ * unrecorded one stays open and is named in the log).
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
@@ -49,7 +50,10 @@ export interface BudgetSyncDeps {
     SpendStore,
     'getPolicy' | 'setBudgetResource' | 'startJobRun' | 'finishJobRun'
   >;
-  outbox: Pick<OutboxStore, 'dueBudgetSyncs' | 'finishBudgetSync'>;
+  outbox: Pick<
+    OutboxStore,
+    'dueBudgetSyncs' | 'claimBudgetSync' | 'finishBudgetSync'
+  >;
   budgets: BudgetsClient;
   gitops: GcpGitOpsProvider;
   audit: AuditLog;
@@ -94,6 +98,21 @@ export async function runBudgetSync(
     const run: RunDeps = { ...deps, auditFailures: { n: 0 } };
     const failedProjects: string[] = [];
     for (const row of due) {
+      // Claimed before any write: if the result below cannot be recorded, the row still backs off.
+      let claimed: boolean;
+      try {
+        claimed = await deps.outbox.claimBudgetSync(row, deps.now());
+      } catch (e) {
+        counts.failed++;
+        failedProjects.push(row.projectId);
+        deps.logger.warn(
+          `${BUDGET_SYNC_JOB}: ${row.projectId} not attempted: ${errorSummary(
+            e,
+          )}`,
+        );
+        continue;
+      }
+      if (!claimed) continue; // saved again meanwhile: the newer save is handled next run
       let outcome: BudgetSyncOutcome;
       try {
         outcome = await syncOne(run, row, shadow);

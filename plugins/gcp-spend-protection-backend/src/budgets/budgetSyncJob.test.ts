@@ -434,6 +434,26 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       ).toContain('billing account');
     });
 
+    it('a project saved again between the read of the queue and its attempt is not written for the older save', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps();
+      await runBudgetSync({
+        ...base,
+        outbox: {
+          ...outbox,
+          dueBudgetSyncs: async (...args) => {
+            const due = await outbox.dueBudgetSyncs(...args);
+            await outbox.queueBudgetSync('demo-project-001', at(0.5));
+            return due;
+          },
+        },
+      });
+      expect(budgets.calls).toEqual([]);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0],
+      ).toMatchObject({ status: 'PENDING', attempts: 0 });
+    });
+
     it('never reads a project saved again during the run as synced', async () => {
       await savePolicy('demo-project-001', 500, T0);
       const { base, budgets } = deps();
@@ -646,6 +666,60 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       expect(
         (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
       ).toBe('AWAITING_MERGE');
+    });
+
+    it('a change request that can never be recorded is retried with a growing delay, never every run; the log names it', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      const logger = mockServices.logger.mock();
+      const brokenOutbox = {
+        ...outbox,
+        finishBudgetSync: async () => {
+          throw new Error('connection terminated');
+        },
+      };
+      // Every 10 minutes for 6 hours: 36 runs.
+      for (let run = 0; run < 36; run++) {
+        await runBudgetSync({
+          ...base,
+          outbox: brokenOutbox,
+          logger,
+          now: () => at(1 + run * 10),
+        });
+      }
+      // 5, 10, 20, 40, 80, 160 minutes between attempts: at most 7 requests in 6 hours, not 36.
+      expect(gitops.requests.length).toBeGreaterThan(1);
+      expect(gitops.requests.length).toBeLessThanOrEqual(7);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /demo-project-001 failed: result not recorded: .*\(change request \S+ stays open, unrecorded\)/,
+        ),
+      );
+    });
+
+    it('a store error before the attempt writes nothing for that project and fails it; the others go on', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      await savePolicy('demo-project-002', 700, T0);
+      const { base, gitops } = deps({ config: gitopsConfig() });
+      const summary = await runBudgetSync({
+        ...base,
+        outbox: {
+          ...outbox,
+          claimBudgetSync: async (due, now) => {
+            if (due.projectId === 'demo-project-001') {
+              throw new Error('connection terminated');
+            }
+            return outbox.claimBudgetSync(due, now);
+          },
+        },
+      });
+      expect(summary).toMatchObject({
+        failed: 1,
+        failedProjects: ['demo-project-001'],
+      });
+      expect(gitops.requests.map(r => r.title)).toEqual([
+        expect.stringContaining('demo-project-002'),
+      ]);
     });
 
     it('plugin shadow mode: no change request, SHADOW', async () => {

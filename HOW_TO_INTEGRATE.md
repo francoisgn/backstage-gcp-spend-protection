@@ -118,7 +118,8 @@ merged or closed (ADR 0006, proposed, #38); the page shows the state and the lin
 (`gcp-spend/<project-id>-<epoch ms>`). A change request of the latest save **closed without merge** ends in `REFUSED`:
 the run reports the project failed, nothing is reopened, and the next save of the project proposes again. A change
 request opened by a run that could not record it is named in the backend log (it stays open; close it by hand) and
-the next attempt opens a new one.
+the next attempt, after the retry delay (5 minutes, doubling up to 6 hours: each attempt is counted before it
+writes), opens a new one.
 
 ## Phase 6. Verify, in shadow mode
 

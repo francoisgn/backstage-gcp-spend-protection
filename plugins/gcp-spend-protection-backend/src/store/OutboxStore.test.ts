@@ -68,6 +68,30 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
       });
     });
 
+    it('claims an attempt before its external write: the row backs off even when its result is never recorded', async () => {
+      await outbox.queueBudgetSync('demo-project-claim', T0);
+      const due = (await outbox.dueBudgetSyncs(T0, 50)).find(
+        d => d.projectId === 'demo-project-claim',
+      )!;
+      expect(await outbox.claimBudgetSync(due, T0)).toBe(true);
+      const mine = (ds: { projectId: string }[]) =>
+        ds.filter(d => d.projectId === 'demo-project-claim');
+      // No finishBudgetSync (the store failed): not due again before the retry delay, status unchanged.
+      expect(mine(await outbox.dueBudgetSyncs(later(4), 50))).toEqual([]);
+      const [again] = mine(await outbox.dueBudgetSyncs(later(5), 50));
+      expect(again).toMatchObject({ status: 'PENDING', attempts: 1 });
+      expect(await outbox.claimBudgetSync(again, later(5))).toBe(true);
+      // The delay grows with each unrecorded attempt (5 min, then 10).
+      expect(mine(await outbox.dueBudgetSyncs(later(14), 50))).toEqual([]);
+      expect(mine(await outbox.dueBudgetSyncs(later(15), 50))).toHaveLength(1);
+      // A claim for an older save changes nothing.
+      await outbox.queueBudgetSync('demo-project-claim', later(20));
+      expect(await outbox.claimBudgetSync(again, later(21))).toBe(false);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-claim']))[0],
+      ).toMatchObject({ attempts: 0, status: 'PENDING' });
+    });
+
     it('REFUSED is terminal (never due again, even with shadow rows) until a new save queues the project', async () => {
       await outbox.queueBudgetSync('demo-project-004', T0);
       const due = (await outbox.dueBudgetSyncs(T0, 10)).find(
