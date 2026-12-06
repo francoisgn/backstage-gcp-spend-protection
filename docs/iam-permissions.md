@@ -19,7 +19,17 @@ the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` holds 
 | `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update one budget per project; `roles/billing.costsManager` ("Manage budgets and view and export cost information") holds these without billing administration | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
 | `pubsub.topics.setIamPolicy` | The budget notification topic | Required by the Budgets API when `notificationsRule.pubsubTopic` is set | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
 
-In `mutationMode: gitops` none of these is needed by the plugin: the adopter's IaC pipeline applies the budgets.
+In `mutationMode: gitops` none of these is needed by the plugin: the adopter's IaC pipeline applies the budgets
+(`templates/terraform/budgets.tf`), with the same billing-account role on the pipeline's identity (workload identity
+federation bound to one protected branch, no key).
+
+## GitOps and notifications (through gcp-core)
+
+The plugin holds no Git host or mail credential of its own. In `mutationMode: gitops` the budget-sync job opens merge
+or pull requests through gcp-core's GitOps provider, and exception requests reach FinOps through gcp-core
+notifications (and its ITSM hook when `notifications.itsm` is true): grant what gcp-core's `docs/iam-permissions.md`
+lists for the provider you configure (a token scoped to the budgets repository only, able to push branches and open
+merge requests, never to merge).
 
 ## Push endpoint
 
@@ -44,7 +54,7 @@ backend on every route (never only hidden in the UI). Grant them with the adopte
 
 | Permission | Action | Who | What it allows |
 |---|---|---|---|
-| `gcp.spend.project.read` | read | Every engineer | `GET /v1/projects` and `GET /v1/projects/:projectId`, limited to the projects gcp-core grants at `read` or higher; any other project answers 404 |
+| `gcp.spend.project.read` | read | Every engineer | `GET /v1/projects` and `GET /v1/projects/:projectId`, limited to the projects gcp-core grants at `read` or higher (any other project answers 404); `GET /v1/settings` (mode, mutation mode, environment guardrails) and `GET /v1/requests` (the caller's own exception requests) |
 | `gcp.spend.project.configure` | update | Project owners | `PUT /v1/projects/:projectId/policy` where gcp-core grants `configure` (403 on read-only access): a change within the environment's policy is saved and audited, one above the ceiling becomes the project's pending exception request |
 | `gcp.spend.admin.manage` | update | FinOps | See every project the plugin knows, approve exceptions, triage alerts, export CSV |
 | `gcp.spend.superadmin.enforcement` | update | Platform owners | Switch live enforcement and the hard-cap safety policies (LOT-003) |

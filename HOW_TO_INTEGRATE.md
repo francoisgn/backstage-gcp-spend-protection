@@ -72,7 +72,8 @@ Backstage backend's service account. Enforcement roles are granted only if a har
 
 1. Add `@belayline/backstage-plugin-gcp-spend-protection-backend` to the backend and
    `@belayline/backstage-plugin-gcp-spend-protection` to the app (`templates/backend-wiring.ts`,
-   `templates/frontend-wiring.tsx`). The packages are not published to npm yet (`docs/DECISIONS.md` ›
+   `templates/frontend-wiring.tsx`: the new frontend system feature, or `GcpSpendProtectionPage` routed at
+   `/gcp-spend` in a legacy app). The packages are not published to npm yet (`docs/DECISIONS.md` ›
    `npm.publication`): consume them as a git dependency pinned to a commit. The backend needs PostgreSQL (its Knex
    migrations run on start), the catalog (the signed-in user's e-mail is read from `spec.profile.email`) and the
    gcp-core service (`gcpCoreServiceRef`; without `gcpCore` config it is fully simulated).
@@ -88,8 +89,22 @@ Backstage backend's service account. Enforcement roles are granted only if a har
 
 ## Phase 5. CI jobs (GitOps mode only)
 
-`templates/ci/gitlab/` and `templates/ci/github/` 🚧 Planned (LOT-002): validation of the budget files the plugin
-proposes in merge requests. Actions pinned by SHA, WIF bound to one protected branch, no long-lived key.
+**Inputs**: the budgets repository (`gcpSpendProtection.gitops.repository`), its CI platform, the IaC pipeline that
+applies budgets. **Do**:
+1. Copy `schemas/budget-file.schema.json` of the plugin release you run into the budget files' directory (default
+   `gcp-spend-budgets/`), and update it with the plugin.
+2. Add the validation job: `templates/ci/github/validate-budget-files.yml` (to `.github/workflows/`) or
+   `templates/ci/gitlab/validate-budget-files.gitlab-ci.yml` (`include:` it). It needs no cloud access and no
+   secret; keep the pinned SHA (pin the GitLab image by digest in your copy).
+3. Apply the merged files with your IaC: `templates/terraform/budgets.tf` builds one `google_billing_budget` per file,
+   the same budget as `mutationMode: api`. Its identity needs `roles/billing.costsManager` on the billing account
+   through workload identity federation bound to one protected branch, never a key.
+4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
+   never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
+   right beyond that repository.
+
+One change request per project is open at a time: a save made while it is open waits and is proposed once it is
+merged or closed (ADR 0006, proposed, #38); the page shows the state and the link.
 
 ## Phase 6. Verify, in shadow mode
 
@@ -99,7 +114,20 @@ proposes in merge requests. Actions pinned by SHA, WIF bound to one protected br
 - `PUT /api/gcp-spend-protection/v1/projects/<gcp-project-id>/policy` with a threshold inside the environment's
   `minSelfServiceThreshold`..`maxSelfServiceThreshold` answers 200 and appears in `spend_audit_log`; above the
   ceiling with a `justification` it answers 202 (exception request, policy unchanged); a refused change answers 422
-  with the guardrail code in `error.details.reason`. Budget mirroring is 🚧 Planned (LOT-002, #15/#16).
+  with the guardrail code in `error.details.reason`; the 200 answer carries `budgetSync: "PENDING"`.
+- The `budget-sync` job runs on `budgetSync.scheduleCron` (default every 10 minutes, one instance at a time). In shadow
+  mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
+  `mutationMode: api` it creates or updates one budget per project (state `SYNCED`; a failure is retried with a
+  growing delay, 5 minutes up to 6 hours); with `mutationMode: gitops` it opens one change request (state
+  `AWAITING_MERGE`, then `SYNCED` once merged). The backend refuses to start in `mode: active` with gcp-core shadow
+  mode off while gcp-core's clients or GitOps provider are simulated (the error names the key).
+- `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency and environment guardrails;
+  `GET /v1/requests` lists only the caller's own exception requests.
+- An exception request (202 above) is sent once to `notifications.finopsRecipients` by the `spend-notify` job (every
+  5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true.
+- The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
+  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
+  where the environment allows it, with its impact warning and confirmation).
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice.
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL

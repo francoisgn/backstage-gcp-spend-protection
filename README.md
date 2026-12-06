@@ -53,9 +53,8 @@ Source: [docs/diagrams/architecture.json](docs/diagrams/architecture.json) (Exca
 | LOT-004 | M4 BI, CSV exports, OpenAPI, end-to-end tests and release docs | 🟢 ready | #27 |
 <!-- harness:end progress -->
 
-Open decisions: [#32](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/32) (native cap scope),
-[#33](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/33) (Cloud Run scale to zero),
-[#34](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/34) (engine defaults).
+Open decision: [#38](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/38) (GitOps mode: a newer
+amount waits for the open change request, ADR 0006).
 
 ## Quick start
 
