@@ -31,7 +31,8 @@ gcpSpendProtection:
     pathTemplate: 'gcp-spend-budgets/{projectId}.json' # must contain {projectId}
     # baseBranch: main # default: the repository's default branch
 
-  # Exception requests above the self-service ceiling are sent to FinOps (gcp-core notifications), once each.
+  # Exception requests above the self-service ceiling are sent to FinOps (gcp-core notifications), once each. While
+  # gcp-core only logs or is in shadow mode, or with no recipient and no ITSM, a request stays pending (not lost).
   notifications:
     finopsRecipients:
       - finops@example.com

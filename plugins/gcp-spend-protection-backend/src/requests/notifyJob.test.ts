@@ -116,12 +116,78 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     expect(itsm.events).toHaveLength(1);
   });
 
-  it('has nothing to send without a recipient or ITSM: done, nothing sent', async () => {
-    await request();
+  const skippingNotifications = () => {
+    const n = createSimulatedNotificationProvider();
+    const send = n.send.bind(n);
+    const state = { skip: true };
+    n.send = async m =>
+      state.skip ? { status: 'skipped', provider: 'log' } : send(m);
+    return Object.assign(n, { state });
+  };
+
+  it('a skipped send (gcp-core notifications mode log, or shadow) keeps the request pending: it is sent after go-live', async () => {
+    const { id } = await request();
+    const notifications = skippingNotifications();
+    const { base } = deps({
+      notifications,
+      settings: { finopsRecipients: ['finops@example.com'], itsm: false },
+    });
+    expect(await runRequestNotifications(base)).toMatchObject({
+      status: 'succeeded',
+      notified: 0,
+      skipped: 1,
+      failed: 0,
+    });
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.notified_at).toBeNull();
+    notifications.state.skip = false; // go-live
+    expect(
+      await runRequestNotifications({ ...base, now: () => at(30) }),
+    ).toMatchObject({ notified: 1, skipped: 0 });
+    expect(notifications.outbox).toHaveLength(1);
+  });
+
+  it('a skipped ITSM event (ITSM in shadow) is retried, and the mail already sent is never sent twice', async () => {
+    const { id } = await request();
+    const { base, notifications, itsm } = deps();
+    const record = itsm.recordEvent.bind(itsm);
+    let skip = true;
+    itsm.recordEvent = async e =>
+      skip ? { status: 'skipped' } : record(e);
+    expect(await runRequestNotifications(base)).toMatchObject({
+      notified: 0,
+      skipped: 1,
+    });
+    expect(notifications.outbox).toHaveLength(1);
+    skip = false;
+    expect(
+      await runRequestNotifications({ ...base, now: () => at(30) }),
+    ).toMatchObject({ notified: 1 });
+    expect(itsm.events).toHaveLength(1);
+    expect(notifications.outbox).toHaveLength(1);
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.notified_at).not.toBeNull();
+    expect(row.itsm_ticket_key).toBe('SIM-1');
+  });
+
+  it('without a recipient nor ITSM nothing can be sent: skipped, kept pending for when one is configured', async () => {
+    const { id } = await request();
     const { base, notifications } = deps({
       settings: { finopsRecipients: [], itsm: false },
     });
-    expect(await runRequestNotifications(base)).toMatchObject({ notified: 1 });
+    expect(await runRequestNotifications(base)).toMatchObject({
+      status: 'succeeded',
+      notified: 0,
+      skipped: 1,
+    });
     expect(notifications.outbox).toEqual([]);
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.notified_at).toBeNull();
+    await runRequestNotifications({
+      ...base,
+      settings: { finopsRecipients: ['finops@example.com'], itsm: false },
+      now: () => at(30),
+    });
+    expect(notifications.outbox).toHaveLength(1);
   });
 });

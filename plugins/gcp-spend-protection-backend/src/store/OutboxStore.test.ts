@@ -174,7 +174,38 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         id,
         requestedThreshold: 1200,
         notificationAttempts: 0,
+        mailSent: false,
       });
+    });
+
+    it('records a mail sent apart from the whole notification, and a changed request is mailed again', async () => {
+      const spend = createSpendStore(knex);
+      const input = {
+        projectId: 'demo-project-009',
+        requesterEmail: 'owner@example.com',
+        requestedThreshold: 900,
+        requestedCapMode: 'SOFT' as const,
+        requestedMarginPct: null,
+        justification: 'quarter-end load test',
+        createdAt: T0,
+      };
+      const { id } = await spend.createThresholdRequest(input);
+      await outbox.recordRequestNotification(
+        id,
+        { notified: false, mailSent: true },
+        T0,
+      );
+      const mine = async (at: Date) =>
+        (await outbox.pendingRequestNotifications(at, 100)).find(
+          r => r.id === id,
+        );
+      expect(await mine(later(30))).toMatchObject({ mailSent: true });
+      await spend.createThresholdRequest({
+        ...input,
+        requestedThreshold: 1500,
+        createdAt: later(40),
+      });
+      expect(await mine(later(40))).toMatchObject({ mailSent: false });
     });
   });
 });

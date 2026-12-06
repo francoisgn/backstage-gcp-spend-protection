@@ -134,7 +134,11 @@ the next attempt opens a new one.
 - `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency and environment guardrails;
   `GET /v1/requests` lists only the caller's own exception requests.
 - An exception request (202 above) is sent once to `notifications.finopsRecipients` by the `spend-notify` job (every
-  5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true.
+  5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core
+  only logs (`gcpCore.notifications.mode: log`, its default) or runs in shadow, or when neither recipients nor ITSM
+  are configured, nothing is delivered: the job counts the request `skipped` and keeps it pending (retried with the
+  same growing delay, at most every 6 hours), so it is sent once a real channel is live. The mail and the ITSM ticket
+  are each sent once, even when the other one is retried.
 - The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
   top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
   where the environment allows it, with its impact warning and confirmation).

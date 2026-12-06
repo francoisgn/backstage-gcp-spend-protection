@@ -2,7 +2,12 @@
  * `spend-notify` job (issue #17): tells FinOps about each pending exception request, once, through gcp-core
  * notifications, with an optional ITSM ticket (gcp-core ITSM). The request is saved before any of this: a provider
  * outage only delays the notification, which is retried with a growing delay. A ticket already created is never
- * created again on a retry.
+ * created again on a retry, and a mail already sent is never sent again.
+ *
+ * A request is notified once every configured channel is done. A `skipped` answer (gcp-core `notifications.mode: log`,
+ * gcp-core or ITSM in shadow mode), or no channel configured at all (no `finopsRecipients`, `itsm: false`), leaves the
+ * request pending: it is counted `skipped` (not a failure of the run) and retried, so it is sent once a real channel
+ * is configured.
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type {
@@ -33,7 +38,12 @@ export interface RequestNotificationDeps {
 }
 
 export type RequestNotificationSummary =
-  | { status: 'succeeded' | 'failed'; notified: number; failed: number }
+  | {
+      status: 'succeeded' | 'failed';
+      notified: number;
+      skipped: number;
+      failed: number;
+    }
   | { status: 'failed'; error: string };
 
 export async function runRequestNotifications(
@@ -46,11 +56,16 @@ export async function runRequestNotifications(
       BATCH,
     );
     let notified = 0;
+    let skipped = 0;
     let failed = 0;
     for (const r of pending) {
       let ticketKey = r.ticketKey;
       let ticketUrl = r.ticketUrl;
+      let mailSent = r.mailSent;
+      // ok: no channel failed; done: every configured channel delivered.
       let ok = true;
+      let done =
+        deps.settings.itsm || deps.settings.finopsRecipients.length > 0;
       try {
         if (deps.settings.itsm && !ticketKey) {
           const t = await deps.itsm.recordEvent({
@@ -66,10 +81,11 @@ export async function runRequestNotifications(
             },
           });
           if (t.status === 'failed') ok = false;
+          if (t.status !== 'recorded') done = false;
           ticketKey = t.ticketKey ?? null;
           ticketUrl = t.ticketUrl ?? null;
         }
-        if (ok && deps.settings.finopsRecipients.length > 0) {
+        if (ok && !mailSent && deps.settings.finopsRecipients.length > 0) {
           const ticket = ticketKey ? `\nTicket: ${ticketKey}` : '';
           const sent = await deps.notifications.send({
             to: deps.settings.finopsRecipients,
@@ -80,6 +96,8 @@ export async function runRequestNotifications(
             severity: 'normal',
           });
           if (sent.status === 'failed') ok = false;
+          if (sent.status === 'sent') mailSent = true;
+          else done = false;
         }
       } catch (e) {
         ok = false;
@@ -89,16 +107,18 @@ export async function runRequestNotifications(
           )}`,
         );
       }
+      const complete = ok && done;
       await deps.outbox.recordRequestNotification(
         r.id,
-        { notified: ok, ticketKey, ticketUrl },
+        { notified: complete, mailSent, ticketKey, ticketUrl },
         deps.now(),
       );
-      if (ok) notified++;
+      if (complete) notified++;
+      else if (ok) skipped++;
       else failed++;
     }
     const status: 'succeeded' | 'failed' = failed > 0 ? 'failed' : 'succeeded';
-    const summary = { status, notified, failed };
+    const summary = { status, notified, skipped, failed };
     await deps.store.finishJobRun(runId, status, deps.now(), summary);
     return summary;
   } catch (e) {

@@ -46,6 +46,8 @@ export interface PendingRequestNotification {
   notificationAttempts: number;
   ticketKey: string | null;
   ticketUrl: string | null;
+  /** The FinOps mail went out (the request may still wait for its ITSM event). */
+  mailSent: boolean;
 }
 
 export interface OutboxStore {
@@ -70,7 +72,10 @@ export interface OutboxStore {
   recordRequestNotification(
     id: number,
     outcome: {
+      /** Every configured channel is done: the request leaves the queue. */
       notified: boolean;
+      /** The FinOps mail went out (recorded even when another channel is retried). */
+      mailSent?: boolean;
       ticketKey?: string | null;
       ticketUrl?: string | null;
     },
@@ -191,6 +196,7 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         notificationAttempts: Number(r.notification_attempts),
         ticketKey: r.itsm_ticket_key ?? null,
         ticketUrl: r.itsm_ticket_url ?? null,
+        mailSent: r.mail_sent_at !== null && r.mail_sent_at !== undefined,
       }));
     },
     async recordRequestNotification(id, outcome, now) {
@@ -201,6 +207,7 @@ export function createOutboxStore(knex: Knex): OutboxStore {
       if (outcome.ticketUrl !== undefined) {
         patch.itsm_ticket_url = outcome.ticketUrl;
       }
+      if (outcome.mailSent) patch.mail_sent_at = now;
       if (outcome.notified) {
         patch.notified_at = now;
       } else {
