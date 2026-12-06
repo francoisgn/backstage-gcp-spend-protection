@@ -36,3 +36,5 @@ gcp-project-id  plugins/*.test.ts  demo-race-001  # synthetic project id of a co
 gcp-project-id  plugins/*.test.ts  demo-race-002  # synthetic project id of a concurrency test
 gcp-project-id  plugins/*.test.ts  demo-push-001  # synthetic project id of a Pub/Sub transaction test
 gcp-project-id  plugins/*.test.ts  demo-push-002  # synthetic project id of a Pub/Sub transaction test
+url-host  schemas/*.schema.json  json-schema.org  # `$schema` of the generated schemas: the draft 2020-12 meta-schema identifier
+url-host  plugins/gcp-spend-protection-common/src/engine/budget.test.ts  json-schema.org  # the test pins the `$schema` draft 2020-12 identifier

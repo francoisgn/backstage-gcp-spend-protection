@@ -15,7 +15,10 @@
     "check:generated": "node scripts/generated-check.cjs",
     "clean": "backstage-cli repo clean",
     "fix": "backstage-cli repo fix",
-    "new": "backstage-cli new"
+    "new": "backstage-cli new",
+    "check:generated:schemas": "yarn schemas:check",
+    "schemas:generate": "node --require @backstage/cli/config/nodeTransform.cjs scripts/schemas.cjs generate",
+    "schemas:check": "node --require @backstage/cli/config/nodeTransform.cjs scripts/schemas.cjs check"
   },
   "backstage": {
     "cli": {
