@@ -60,6 +60,8 @@ export type StoreAckResult =
 export interface SpendStore {
   getPolicy(projectId: string): Promise<ProjectPolicy | undefined>;
   listPolicies(projectIds?: string[]): Promise<ProjectPolicy[]>;
+  /** Every project with a policy or cached daily costs, sorted, once each (the admin's "all projects"). */
+  knownProjectIds(): Promise<string[]>;
   upsertPolicy(policy: ProjectPolicy): Promise<void>;
   findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
   hasBudgetEvent(messageId: string): Promise<boolean>;
@@ -239,6 +241,14 @@ export function createSpendStore(knex: Knex): SpendStore {
         .orderBy('project_id');
       if (projectIds) q.whereIn('project_id', projectIds);
       return (await q).map(toPolicy);
+    },
+    async knownProjectIds() {
+      const rows = await knex
+        .select('project_id')
+        .from('spend_project_policies')
+        .union(qb => qb.select('project_id').from('spend_cost_daily'))
+        .orderBy('project_id');
+      return rows.map((r: { project_id: string }) => r.project_id);
     },
     async upsertPolicy(p) {
       await knex('spend_project_policies')

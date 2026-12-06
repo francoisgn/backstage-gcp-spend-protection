@@ -231,4 +231,16 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
     });
     expect(await store.getState('missing')).toBeUndefined();
   });
+
+  it('lists every project it knows, from policies and cached costs, once each', async () => {
+    await store.upsertDailyCosts([
+      { projectId: 'demo-project-002', usageDate: '2026-11-01', netCost: 1 },
+      { projectId: 'demo-project-001', usageDate: '2026-11-01', netCost: 1 },
+    ]);
+    const ids = await store.knownProjectIds();
+    expect(ids).toEqual([...new Set(ids)].sort());
+    expect(ids).toEqual(
+      expect.arrayContaining(['demo-project-001', 'demo-project-002']),
+    );
+  });
 });

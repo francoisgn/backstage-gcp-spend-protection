@@ -28,3 +28,5 @@ gcp-project-id  plugins/*.test.ts  demo-normal  # synthetic simulator scenario p
 gcp-project-id  plugins/*.test.ts  demo-pacing  # synthetic simulator scenario project id
 gcp-project-id  plugins/*.test.ts  demo-explosion  # synthetic simulator scenario project id
 gcp-project-id  plugins/*.test.ts  p-cost  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-003  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-404  # synthetic id of a project that does not exist (404 test)
