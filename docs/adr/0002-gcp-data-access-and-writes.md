@@ -43,7 +43,7 @@ Facts (official documentation, read 2026-12-06):
   [jobs.query](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/query)) and a filter on
   `usage_start_time`; the table name comes from configuration only. A query result is capped at 100 000 rows: the
   scan asks for one row more and fails the run at the limit, never truncating silently (paging when an estate needs
-  more). Whether the filter prunes partitions depends on how the export table is partitioned: unverified (#10).
+  more). Whether the filter prunes partitions depends on how the export table is partitioned: unverified (#36).
 - **Freshness**: the latest `export_time` seen is stored and shown as the "billing export freshness" KPI; the growth
   detector excludes the latest partial day (spec §5.2).
 - **Pub/Sub push** `POST /v1/pubsub/budget`: the route is excluded from Backstage user auth and protected by the OIDC
