@@ -91,6 +91,10 @@ proposes in merge requests. Actions pinned by SHA, WIF bound to one protected br
 - `GET /api/gcp-spend-protection/v1/health` answers `{"status":"ok"}`.
 - `GET /api/gcp-spend-protection/v1/projects`, signed in, lists only the projects gcp-core grants you; another
   project id in `GET /v1/projects/:projectId` answers 404; without `gcp.spend.project.read` the answer is 403.
+- `PUT /api/gcp-spend-protection/v1/projects/<gcp-project-id>/policy` with a threshold inside the environment's
+  `minSelfServiceThreshold`..`maxSelfServiceThreshold` answers 200 and appears in `spend_audit_log`; above the
+  ceiling with a `justification` it answers 202 (exception request, policy unchanged); a refused change answers 422
+  with the guardrail code in `error.details.reason`. Budget mirroring is 🚧 Planned (LOT-002, #15/#16).
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice.
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL

@@ -45,7 +45,7 @@ backend on every route (never only hidden in the UI). Grant them with the adopte
 | Permission | Action | Who | What it allows |
 |---|---|---|---|
 | `gcp.spend.project.read` | read | Every engineer | `GET /v1/projects` and `GET /v1/projects/:projectId`, limited to the projects gcp-core grants at `read` or higher; any other project answers 404 |
-| `gcp.spend.project.configure` | update | Project owners | Edit threshold, pacing and cap mode within policy (LOT-002), where gcp-core grants `configure` |
+| `gcp.spend.project.configure` | update | Project owners | `PUT /v1/projects/:projectId/policy` where gcp-core grants `configure` (403 on read-only access): a change within the environment's policy is saved and audited, one above the ceiling becomes the project's pending exception request |
 | `gcp.spend.admin.manage` | update | FinOps | See every project the plugin knows, approve exceptions, triage alerts, export CSV |
 | `gcp.spend.superadmin.enforcement` | update | Platform owners | Switch live enforcement and the hard-cap safety policies (LOT-003) |
 

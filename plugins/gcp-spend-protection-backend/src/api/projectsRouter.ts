@@ -2,7 +2,9 @@
  * Project list and detail routes (spec §6.2 `GET /projects`, §3.1 scoping through gcp-core). A caller sees the
  * projects the gcp-core resolver grants them at `read` or higher; `gcp.spend.admin.manage` sees every project the
  * plugin knows. A project outside the caller's scope answers 404, like a missing one (no existence leak). A resolver
- * failure answers 503: an empty list would be presented as the truth.
+ * failure answers 503: an empty list would be presented as the truth. `PUT /v1/projects/:projectId/policy` applies a
+ * change through the guardrail engine: within policy it is saved and audited, above the ceiling it becomes the
+ * project's pending exception request.
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BasicPermission } from '@backstage/plugin-permission-common';
@@ -12,16 +14,23 @@ import {
   ScopedGcpProject,
   toErrorBody,
 } from '@belayline/backstage-plugin-gcp-core-common';
-import type { GcpProjectAccessResolver } from '@belayline/backstage-plugin-gcp-core-node';
+import type {
+  AuditLog,
+  GcpProjectAccessResolver,
+} from '@belayline/backstage-plugin-gcp-core-node';
 import {
+  EnvironmentPolicy,
   evaluatePacing,
+  evaluatePolicyChange,
   gcpSpendAdminManagePermission,
+  gcpSpendProjectConfigurePermission,
   gcpSpendProjectReadPermission,
   monthProgress,
   PacingConfig,
 } from '@belayline/backstage-plugin-gcp-spend-protection-common';
 import express from 'express';
 import Router from 'express-promise-router';
+import { z } from 'zod';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 
 /** Who calls, and what they may do; built from `httpAuth`, `userInfo`, the catalog and `permissions` in plugin.ts. */
@@ -44,9 +53,27 @@ export interface ProjectsRouterDeps {
   >;
   store: Pick<
     SpendStore,
-    'listPolicies' | 'dailyCosts' | 'listAlerts' | 'knownProjectIds'
+    | 'listPolicies'
+    | 'dailyCosts'
+    | 'listAlerts'
+    | 'knownProjectIds'
+    | 'getPolicy'
+    | 'upsertPolicy'
+    | 'createThresholdRequest'
   >;
+  /** `gcpSpendProtection.environments`: ceilings and allowed cap modes per environment. */
+  environments: Readonly<Record<string, EnvironmentPolicy>>;
+  audit: Pick<AuditLog, 'append'>;
 }
+
+const policyBodySchema = z.object({
+  monthlyThreshold: z.number().finite().positive(),
+  capMode: z.enum(['SOFT', 'HARD']),
+  hardCapMarginPct: z.number().int().optional(),
+  hardCapConfirmed: z.boolean().optional(),
+  justification: z.string().max(2000).optional(),
+  pacingEnabled: z.boolean().optional(),
+});
 
 export interface ProjectSummary {
   projectId: string;
@@ -83,10 +110,17 @@ class ResolverUnavailable extends Error {}
 
 export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   const router = Router();
+  router.use(express.json({ limit: '64kb' }));
 
-  async function scopedProjects(
-    req: express.Request,
-  ): Promise<ScopedGcpProject[]> {
+  async function scopedProjects(req: express.Request) {
+    return (await scope(req)).projects;
+  }
+
+  async function scope(req: express.Request): Promise<{
+    who: { email: string; groups: string[] };
+    isAdmin: boolean;
+    projects: ScopedGcpProject[];
+  }> {
     const who = await deps.access.identify(req);
     let granted: ScopedGcpProject[];
     try {
@@ -100,7 +134,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       throw new ResolverUnavailable();
     }
     if (!(await deps.access.isAllowed(req, gcpSpendAdminManagePermission))) {
-      return granted;
+      return { who, isAdmin: false, projects: granted };
     }
     const byId = new Map(granted.map(p => [p.projectId, p]));
     for (const id of await deps.store.knownProjectIds()) {
@@ -118,7 +152,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
             },
       );
     }
-    return [...byId.values()];
+    return { who, isAdmin: true, projects: [...byId.values()] };
   }
 
   async function summarize(list: ScopedGcpProject[]) {
@@ -243,6 +277,132 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       }
       const { periodKey, summaries } = await summarize([project]);
       res.json({ periodKey, project: summaries[0] });
+    }),
+  );
+
+  router.put('/v1/projects/:projectId/policy', (req, res) =>
+    guarded(req, res, async () => {
+      if (
+        !(await deps.access.isAllowed(req, gcpSpendProjectConfigurePermission))
+      ) {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'gcp.spend.project.configure is required',
+        );
+        return;
+      }
+      const { who, isAdmin, projects } = await scope(req);
+      const projectId = req.params.projectId;
+      const project = projects.find(p => p.projectId === projectId);
+      if (!project) {
+        sendError(res, 404, 'NOT_FOUND', 'project not found');
+        return;
+      }
+      if (!isAdmin && project.accessLevel === 'read') {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'configure access to this project is required',
+        );
+        return;
+      }
+      const body = policyBodySchema.safeParse(req.body);
+      if (!body.success) {
+        sendError(res, 400, 'INVALID_REQUEST', 'invalid policy body');
+        return;
+      }
+      const current = await deps.store.getPolicy(projectId);
+      const environment = project.environment ?? current?.environment ?? '';
+      const decision = evaluatePolicyChange({
+        environments: deps.environments,
+        request: { ...body.data, environment },
+        isAdmin,
+      });
+      if (decision.outcome === 'reject') {
+        res.status(422).json({
+          error: {
+            code: 'POLICY_REJECTED',
+            message: `the policy change is refused: ${decision.error}`,
+            details: { reason: decision.error },
+          },
+        });
+        return;
+      }
+      const now = deps.now();
+      if (decision.outcome === 'exception') {
+        const created = await deps.store.createThresholdRequest({
+          projectId,
+          requesterEmail: who.email,
+          requestedThreshold: body.data.monthlyThreshold,
+          requestedCapMode: body.data.capMode,
+          requestedMarginPct: decision.hardCapMarginPct,
+          justification: body.data.justification!.trim(),
+          createdAt: now,
+        });
+        await deps.audit.append({
+          actor: who.email,
+          action: 'threshold_request.create',
+          target: projectId,
+          reason: body.data.justification!.trim(),
+          dryRun: false,
+          details: {
+            requestId: created.id,
+            updatedPending: created.updated,
+            requestedThreshold: body.data.monthlyThreshold,
+            ceiling: decision.ceiling,
+          },
+        });
+        res.status(202).json({
+          outcome: 'exception_requested',
+          requestId: created.id,
+          ceiling: decision.ceiling,
+        });
+        return;
+      }
+      const next: ProjectPolicy = {
+        projectId,
+        environment: environment || null,
+        monthlyThreshold: body.data.monthlyThreshold,
+        currency: current?.currency ?? null,
+        capMode: body.data.capMode,
+        hardCapMarginPct: decision.hardCapMarginPct,
+        enforcementProvider: current?.enforcementProvider ?? null,
+        pacingEnabled:
+          body.data.pacingEnabled ?? current?.pacingEnabled ?? true,
+        pacingConfig: current?.pacingConfig ?? null,
+        budgetResourceName: current?.budgetResourceName ?? null,
+        isCapped: current?.isCapped ?? false,
+        cappedAt: current?.cappedAt ?? null,
+        updatedBy: who.email,
+        updatedAt: now,
+      };
+      await deps.store.upsertPolicy(next);
+      await deps.audit.append({
+        actor: who.email,
+        action: 'policy.update',
+        target: projectId,
+        dryRun: false,
+        details: {
+          before: current
+            ? {
+                monthlyThreshold: current.monthlyThreshold,
+                capMode: current.capMode,
+                hardCapMarginPct: current.hardCapMarginPct,
+                pacingEnabled: current.pacingEnabled,
+              }
+            : null,
+          after: {
+            monthlyThreshold: next.monthlyThreshold,
+            capMode: next.capMode,
+            hardCapMarginPct: next.hardCapMarginPct,
+            pacingEnabled: next.pacingEnabled,
+          },
+        },
+      });
+      res.json({ outcome: 'applied', policy: next });
     }),
   );
 

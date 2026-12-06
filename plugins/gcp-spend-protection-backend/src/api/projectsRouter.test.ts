@@ -1,9 +1,13 @@
 import { mockServices } from '@backstage/backend-test-utils';
-import { createSimulatedProjectAccessResolver } from '@belayline/backstage-plugin-gcp-core-node';
+import {
+  createInMemoryAuditLog,
+  createSimulatedProjectAccessResolver,
+} from '@belayline/backstage-plugin-gcp-core-node';
 import {
   DEFAULT_GROWTH_CONFIG,
   DEFAULT_PACING_CONFIG,
   gcpSpendAdminManagePermission,
+  gcpSpendProjectConfigurePermission,
   gcpSpendProjectReadPermission,
 } from '@belayline/backstage-plugin-gcp-spend-protection-common';
 import express from 'express';
@@ -79,7 +83,21 @@ function setup(
     { id: 1, projectId: 'demo-project-001', status: 'OPEN' },
     { id: 2, projectId: 'demo-project-001', status: 'ACKNOWLEDGED' },
   ];
+  const audit = createInMemoryAuditLog({ now: () => now });
+  const saved: ProjectPolicy[] = [];
+  const requests: any[] = [];
   const deps: ProjectsRouterDeps = {
+    audit,
+    environments: {
+      'env-a': {
+        defaultThreshold: 500,
+        minSelfServiceThreshold: 100,
+        maxSelfServiceThreshold: 5000,
+        allowedCapModes: 'soft_or_hard',
+        defaultHardCapMarginPct: 10,
+        maxHardCapMarginPct: 25,
+      },
+    },
     logger: mockServices.logger.mock(),
     now: () => now,
     pacing: DEFAULT_PACING_CONFIG,
@@ -123,6 +141,22 @@ function setup(
             (!filter.status || filter.status.includes(a.status!)),
         ) as StoredAlert[];
       },
+      async getPolicy(projectId: string) {
+        return projectId === 'demo-project-001'
+          ? {
+              ...policy('demo-project-001', 1000),
+              budgetResourceName:
+                'billingAccounts/<billing-account-id>/budgets/b-1',
+            }
+          : undefined;
+      },
+      async upsertPolicy(p: ProjectPolicy) {
+        saved.push(p);
+      },
+      async createThresholdRequest(r: any) {
+        requests.push(r);
+        return { id: 7, updated: false };
+      },
       async knownProjectIds() {
         return ['demo-project-001', 'demo-project-003', 'demo-project-orphan'];
       },
@@ -131,8 +165,13 @@ function setup(
   void DEFAULT_GROWTH_CONFIG;
   const app = express();
   app.use(createProjectsRouter(deps));
-  return { app, deps };
+  return { app, deps, audit, saved, requests };
 }
+
+const CONFIGURE = [
+  gcpSpendProjectReadPermission.name,
+  gcpSpendProjectConfigurePermission.name,
+];
 
 describe('GET /v1/projects', () => {
   it('lists exactly the projects gcp-core grants to the caller, enriched', async () => {
@@ -239,5 +278,108 @@ describe('GET /v1/projects/:projectId', () => {
         )
       ).status,
     ).toBe(503);
+  });
+});
+
+describe('PUT /v1/projects/:projectId/policy', () => {
+  const put = (app: express.Express, projectId: string, body: object) =>
+    request(app).put(`/v1/projects/${projectId}/policy`).send(body);
+
+  it('applies a change within policy, keeps the budget link and audits it', async () => {
+    const { app, saved, audit, requests } = setup({ allowed: CONFIGURE });
+    const res = await put(app, 'demo-project-001', {
+      monthlyThreshold: 800,
+      capMode: 'SOFT',
+      pacingEnabled: false,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.outcome).toBe('applied');
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
+      projectId: 'demo-project-001',
+      environment: 'env-a',
+      monthlyThreshold: 800,
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+      pacingEnabled: false,
+      budgetResourceName: 'billingAccounts/<billing-account-id>/budgets/b-1',
+      updatedBy: 'dev@example.com',
+      updatedAt: now,
+    });
+    expect(requests).toHaveLength(0);
+    expect(audit.entries).toEqual([
+      expect.objectContaining({
+        actor: 'dev@example.com',
+        action: 'policy.update',
+        target: 'demo-project-001',
+        dryRun: false,
+      }),
+    ]);
+  });
+
+  it('turns a threshold above the ceiling into an exception request, policy unchanged (202)', async () => {
+    const { app, saved, requests, audit } = setup({ allowed: CONFIGURE });
+    const res = await put(app, 'demo-project-001', {
+      monthlyThreshold: 9000,
+      capMode: 'SOFT',
+      justification: 'launch month',
+    });
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({
+      outcome: 'exception_requested',
+      requestId: 7,
+      ceiling: 5000,
+    });
+    expect(saved).toHaveLength(0);
+    expect(requests[0]).toMatchObject({
+      projectId: 'demo-project-001',
+      requesterEmail: 'dev@example.com',
+      requestedThreshold: 9000,
+      requestedCapMode: 'SOFT',
+      justification: 'launch month',
+    });
+    expect(audit.entries[0].action).toBe('threshold_request.create');
+  });
+
+  it.each([
+    [{ monthlyThreshold: 9000, capMode: 'SOFT' }, 'justification_required'],
+    [{ monthlyThreshold: 800, capMode: 'HARD' }, 'confirmation_required'],
+    [{ monthlyThreshold: 50, capMode: 'SOFT' }, 'below_minimum'],
+    [
+      {
+        monthlyThreshold: 800,
+        capMode: 'HARD',
+        hardCapConfirmed: true,
+        hardCapMarginPct: 40,
+      },
+      'invalid_margin',
+    ],
+  ])('refuses %j with 422 and the guardrail code %s', async (body, reason) => {
+    const { app, saved } = setup({ allowed: CONFIGURE });
+    const res = await put(app, 'demo-project-001', body);
+    expect(res.status).toBe(422);
+    expect(res.body.error).toMatchObject({
+      code: 'POLICY_REJECTED',
+      details: { reason },
+    });
+    expect(saved).toHaveLength(0);
+  });
+
+  it('answers 400 on an invalid body', async () => {
+    const { app } = setup({ allowed: CONFIGURE });
+    const res = await put(app, 'demo-project-001', {
+      monthlyThreshold: 'a lot',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('INVALID_REQUEST');
+  });
+
+  it('answers 403 without the configure permission or with read-only access, 404 out of scope', async () => {
+    const body = { monthlyThreshold: 800, capMode: 'SOFT' };
+    expect((await put(setup().app, 'demo-project-001', body)).status).toBe(403);
+    const { app, saved } = setup({ allowed: CONFIGURE });
+    expect((await put(app, 'demo-project-002', body)).status).toBe(403);
+    expect((await put(app, 'demo-project-003', body)).status).toBe(404);
+    expect(saved).toHaveLength(0);
   });
 });

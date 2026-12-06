@@ -5,6 +5,7 @@ import {
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceRef } from '@backstage/plugin-catalog-node';
 import {
+  createDatabaseAuditLog,
   createUserIdentityResolver,
   gcpCoreServiceRef,
   withAdvisoryLock,
@@ -21,7 +22,7 @@ import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
 import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
 import { createPushRouter } from './pubsub/pushRouter';
-import { applyMigrations } from './store/migrations';
+import { applyMigrations, AUDIT_TABLE } from './store/migrations';
 import { createSpendStore } from './store/SpendStore';
 
 /**
@@ -108,6 +109,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             access,
             projects: deps.gcpCore.projects,
             store,
+            environments: config?.environments ?? {},
+            audit: createDatabaseAuditLog({ knex, table: AUDIT_TABLE }),
           }),
         );
 

@@ -89,4 +89,24 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('UNAUTHENTICATED');
   });
+
+  it('mounts PUT /v1/projects/:projectId/policy, which refuses any change while no environment is configured', async () => {
+    const { server } = await start({ email: 'dev@example.com' });
+    const list = await request(server)
+      .get('/api/gcp-spend-protection/v1/projects')
+      .set('authorization', 'Bearer mock-user-token');
+    const readOnly = list.body.projects.find(
+      (p: { accessLevel: string }) => p.accessLevel === 'read',
+    );
+    const res = await request(server)
+      .put(`/api/gcp-spend-protection/v1/projects/${readOnly.projectId}/policy`)
+      .set('authorization', 'Bearer mock-user-token')
+      .send({ monthlyThreshold: 800, capMode: 'SOFT' });
+    // The mock permission policy allows everything (admin); the guardrails still refuse an unknown environment.
+    expect(res.status).toBe(422);
+    expect(res.body.error.details.reason).toBe('unknown_environment');
+    expect(await knex('spend_project_policies').count('* as n')).toEqual([
+      { n: '0' },
+    ]);
+  });
 });
