@@ -93,7 +93,9 @@ export function createGoogleBudgetsClient(options: {
     async create(billingAccountId, budget) {
       return http.request<CloudBillingBudget>({
         method: 'POST',
-        url: `${BASE}/billingAccounts/${checkAccount(billingAccountId)}/budgets`,
+        url: `${BASE}/billingAccounts/${checkAccount(
+          billingAccountId,
+        )}/budgets`,
         body: budget,
         target: 'billingbudgets',
         operation: 'budgets.create',

@@ -49,7 +49,8 @@ function setup(
       options.policies ?? [
         {
           projectId: 'demo-project-001',
-          budgetResourceName: 'billingAccounts/000000-000000-000000/budgets/b-123',
+          budgetResourceName:
+            'billingAccounts/000000-000000-000000/budgets/b-123',
         },
       ]
     ).map(p => [p.projectId, { ...p }]),
@@ -182,9 +183,9 @@ describe('POST /v1/pubsub/budget', () => {
         .post('/v1/pubsub/budget')
         .set('authorization', 'Bearer t')
         .send(push(tfNotification, tfAttributes));
-      expect(
-        managed.policies.get('demo-project-002')?.budgetResourceName,
-      ).toBe('billingAccounts/000000-000000-000000/budgets/mine');
+      expect(managed.policies.get('demo-project-002')?.budgetResourceName).toBe(
+        'billingAccounts/000000-000000-000000/budgets/mine',
+      );
       expect(managed.signals).toEqual([]);
     });
 
@@ -222,20 +223,23 @@ describe('POST /v1/pubsub/budget', () => {
         { ...tfAttributes, budgetId: 'x/../y' },
         tfNotification,
       ],
-    ])('stores without alert and learns nothing: %s', async (_c, extra, attrs, data) => {
-      const { app, signals, policies } = setup(true, {
-        mutationMode: 'gitops',
-        policies: unlearned,
-        ...extra,
-      });
-      const res = await request(app)
-        .post('/v1/pubsub/budget')
-        .set('authorization', 'Bearer t')
-        .send(push(data, attrs as Record<string, string>));
-      expect(res.status).toBe(204);
-      expect(signals).toEqual([]);
-      expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
-    });
+    ])(
+      'stores without alert and learns nothing: %s',
+      async (_c, extra, attrs, data) => {
+        const { app, signals, policies } = setup(true, {
+          mutationMode: 'gitops',
+          policies: unlearned,
+          ...extra,
+        });
+        const res = await request(app)
+          .post('/v1/pubsub/budget')
+          .set('authorization', 'Bearer t')
+          .send(push(data, attrs as Record<string, string>));
+        expect(res.status).toBe(204);
+        expect(signals).toEqual([]);
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+      },
+    );
   });
 
   it('stores a verified notification once and raises a BUDGET signal (204 = ack)', async () => {

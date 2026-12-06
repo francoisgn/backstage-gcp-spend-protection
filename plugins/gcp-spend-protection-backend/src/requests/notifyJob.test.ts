@@ -152,8 +152,7 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     const { base, notifications, itsm } = deps();
     const record = itsm.recordEvent.bind(itsm);
     let skip = true;
-    itsm.recordEvent = async e =>
-      skip ? { status: 'skipped' } : record(e);
+    itsm.recordEvent = async e => (skip ? { status: 'skipped' } : record(e));
     expect(await runRequestNotifications(base)).toMatchObject({
       notified: 0,
       skipped: 1,

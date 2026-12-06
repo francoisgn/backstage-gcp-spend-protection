@@ -199,29 +199,32 @@ describe('ProjectSpendPage', () => {
   it.each([
     ['with', 'https://git.example.com/cr/1'],
     ['without', null],
-  ])('shows the waiting reason as text %s a change request link (ADR 0006)', async (_c, url) => {
-    renderPage(
-      fakeApi({
-        listProjects: jest.fn(async () => ({
-          periodKey: '2026-12',
-          projects: [
-            project({
-              budgetSync: {
-                status: 'PENDING',
-                lastError:
-                  'waiting for the open change request https://git.example.com/cr/1 to be merged or closed',
-                changeRequestUrl: url,
-              },
-            }),
-          ],
-        })),
-      }),
-    );
-    const row = await screen.findByRole('row', { name: /Demo A/ });
-    expect(
-      within(row).getByText(/waiting for the open change request/),
-    ).toBeVisible();
-  });
+  ])(
+    'shows the waiting reason as text %s a change request link (ADR 0006)',
+    async (_c, url) => {
+      renderPage(
+        fakeApi({
+          listProjects: jest.fn(async () => ({
+            periodKey: '2026-12',
+            projects: [
+              project({
+                budgetSync: {
+                  status: 'PENDING',
+                  lastError:
+                    'waiting for the open change request https://git.example.com/cr/1 to be merged or closed',
+                  changeRequestUrl: url,
+                },
+              }),
+            ],
+          })),
+        }),
+      );
+      const row = await screen.findByRole('row', { name: /Demo A/ });
+      expect(
+        within(row).getByText(/waiting for the open change request/),
+      ).toBeVisible();
+    },
+  );
 
   it('lists my exception requests with their status and decision reason', async () => {
     renderPage(
