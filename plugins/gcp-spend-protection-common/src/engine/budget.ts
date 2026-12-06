@@ -87,10 +87,25 @@ export function toMoney(amount: number, currencyCode: string): Money {
 }
 
 const DISPLAY_NAME_MAX = 60;
+const DISPLAY_NAME_PREFIX = 'gcp-spend-protection ';
 
-/** @public */
+/** The budget's display name: the prefix and the project id (at most 51 characters, never truncated). @public */
 export function budgetDisplayName(projectId: string): string {
-  return `gcp-spend-protection ${projectId}`.slice(0, DISPLAY_NAME_MAX);
+  return `${DISPLAY_NAME_PREFIX}${projectId}`.slice(0, DISPLAY_NAME_MAX);
+}
+
+/**
+ * The project id a budget display name written by {@link budgetDisplayName} stands for, or undefined. Lets a budget
+ * notification of a budget the plugin did not create itself (`mutationMode: gitops`, applied by the adopter's IaC from
+ * the budget file's `displayName`) be tied to its project.
+ * @public
+ */
+export function projectIdFromBudgetDisplayName(
+  displayName: string | undefined,
+): string | undefined {
+  if (!displayName?.startsWith(DISPLAY_NAME_PREFIX)) return undefined;
+  const projectId = displayName.slice(DISPLAY_NAME_PREFIX.length);
+  return PROJECT_ID.test(projectId) ? projectId : undefined;
 }
 
 /** @public */

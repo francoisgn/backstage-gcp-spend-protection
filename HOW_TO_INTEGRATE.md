@@ -98,7 +98,10 @@ applies budgets. **Do**:
    secret; keep the pinned SHA (pin the GitLab image by digest in your copy).
 3. Apply the merged files with your IaC: `templates/terraform/budgets.tf` builds one `google_billing_budget` per file,
    the same budget as `mutationMode: api`. Its identity needs `roles/billing.costsManager` on the billing account
-   through workload identity federation bound to one protected branch, never a key.
+   through workload identity federation bound to one protected branch, never a key. Keep the file's `displayName`
+   (`gcp-spend-protection <project-id>`) as the budget's display name: the plugin never sees the id of a budget your
+   pipeline creates, so it ties the budget's first Pub/Sub notification to the project by that name and records its
+   id (when `gcpSpendProtection.billingAccountId` is set, only for a budget of that billing account).
 4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
    never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
    right beyond that repository.
@@ -130,7 +133,10 @@ merged or closed (ADR 0006, proposed, #38); the page shows the state and the lin
   top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
   where the environment allows it, with its impact warning and confirmation).
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
-  test budget message is accepted once and a redelivery (same `messageId`) is not counted twice.
+  test budget message is accepted once and a redelivery (same `messageId`) is not counted twice. A notification of a
+  budget the plugin does not know by id, whose display name is `gcp-spend-protection <project-id>` of a configured
+  project, is tied to that project (gitops: always, the newest id wins; api: only while the project has no budget
+  recorded); any other unknown budget is stored without an alert.
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL
   advisory lock) and records the export freshness; the job summary is logged. Each query is capped by
   `billingExport.maxBytesBilled`; a run that reaches the 100 000-row limit fails (see the job runs) rather than

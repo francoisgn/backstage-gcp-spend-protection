@@ -156,6 +156,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 logger,
                 now: () => new Date(),
                 store,
+                mutationMode: config?.mutationMode ?? 'api',
+                billingAccountId: config?.billingAccountId,
                 verify: createOidcVerifier({
                   audience: pubsub.expectedAudience,
                   serviceAccountEmail: pubsub.expectedServiceAccount,

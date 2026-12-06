@@ -30,6 +30,7 @@ data "google_project" "budget_target" {
   project_id = each.value.projectId
 }
 
+# Keep the file's display name: gcp-spend-protection ties the budget's notifications to the project by it.
 resource "google_billing_budget" "gcp_spend" {
   for_each        = local.budget_files
   billing_account = var.budgets_billing_account_id

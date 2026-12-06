@@ -6,6 +6,7 @@ import {
   budgetPath,
   generateContractSchemas,
   buildBudget,
+  projectIdFromBudgetDisplayName,
   buildBudgetFile,
   toMoney,
 } from './budget';
@@ -201,5 +202,30 @@ describe('generateContractSchemas', () => {
       expect.arrayContaining(['schemaVersion', 'projectId', 'amount']),
     );
     expect(generateContractSchemas()).toEqual(files);
+  });
+});
+
+describe('projectIdFromBudgetDisplayName (inverse of budgetDisplayName)', () => {
+  it('reads the project id back from the display name the plugin writes', () => {
+    expect(
+      projectIdFromBudgetDisplayName(budgetDisplayName('demo-project-001')),
+    ).toBe('demo-project-001');
+    const longest = `a${'b'.repeat(28)}c`;
+    expect(projectIdFromBudgetDisplayName(budgetDisplayName(longest))).toBe(
+      longest,
+    );
+  });
+
+  it.each([
+    undefined,
+    '',
+    'demo-project-001',
+    'spend-protection demo-project-001',
+    'gcp-spend-protection ',
+    'gcp-spend-protection Demo-Project',
+    'gcp-spend-protection demo-project-001 extra',
+    'gcp-spend-protection ../etc',
+  ])('ignores %p (not a name this plugin writes)', name => {
+    expect(projectIdFromBudgetDisplayName(name)).toBeUndefined();
   });
 });
