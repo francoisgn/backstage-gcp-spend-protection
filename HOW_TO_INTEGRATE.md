@@ -66,7 +66,10 @@ Rules for the agent, all phases:
 
 Grant exactly what [docs/iam-permissions.md](docs/iam-permissions.md) lists, on the resources it names, to the
 Backstage backend's service account. Enforcement roles are granted only if a hard-cap provider will be used.
-**Stop and ask** before any binding on the billing account.
+**Stop and ask** before any binding on the billing account. `templates/terraform/main.tf` also grants
+`pubsub.topics.setIamPolicy` on the notification topic only, through a one-permission custom role, to the backend
+(`mutationMode: api`) and, when `pipeline_sa_email` is set, to your IaC pipeline (`gitops`); **stop and ask** if your
+organization does not allow custom roles (docs/iam-permissions.md says what to grant instead).
 
 ## Phase 4. Install and configure the Backstage packages
 
