@@ -15,10 +15,7 @@ import {
   ScopedGcpProject,
   toErrorBody,
 } from '@belayline/backstage-plugin-gcp-core-common';
-import type {
-  AuditLog,
-  GcpProjectAccessResolver,
-} from '@belayline/backstage-plugin-gcp-core-node';
+import type { GcpProjectAccessResolver } from '@belayline/backstage-plugin-gcp-core-node';
 import {
   EnvironmentPolicy,
   evaluatePacing,
@@ -33,6 +30,7 @@ import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
+import type { TransactionalWrites } from '../store/transactionalWrites';
 
 /** Who calls, and what they may do; built from `httpAuth`, `userInfo`, the catalog and `permissions` in plugin.ts. */
 export interface RequestAccess {
@@ -61,12 +59,11 @@ export interface ProjectsRouterDeps {
     | 'listAlerts'
     | 'knownProjectIds'
     | 'getPolicy'
-    | 'upsertPolicy'
-    | 'createThresholdRequest'
   >;
+  /** Every state change and its audit row, in one database transaction. */
+  writes: TransactionalWrites;
   /** `gcpSpendProtection.environments`: ceilings and allowed cap modes per environment. */
   environments: Readonly<Record<string, EnvironmentPolicy>>;
-  audit: Pick<AuditLog, 'append'>;
 }
 
 const policyBodySchema = z.object({
@@ -336,14 +333,32 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       }
       const now = deps.now();
       if (decision.outcome === 'exception') {
-        const created = await deps.store.createThresholdRequest({
-          projectId,
-          requesterEmail: who.email,
-          requestedThreshold: body.data.monthlyThreshold,
-          requestedCapMode: body.data.capMode,
-          requestedMarginPct: decision.hardCapMarginPct,
-          justification: body.data.justification!.trim(),
-          createdAt: now,
+        const justification = body.data.justification!.trim();
+        const created = await deps.writes(async tx => {
+          const r = await tx.store.createThresholdRequest({
+            projectId,
+            requesterEmail: who.email,
+            requestedThreshold: body.data.monthlyThreshold,
+            requestedCapMode: body.data.capMode,
+            requestedMarginPct: decision.hardCapMarginPct,
+            justification,
+            createdAt: now,
+          });
+          if (r.conflict) return r; // nothing changed, nothing to audit
+          await tx.audit.append({
+            actor: who.email,
+            action: 'threshold_request.create',
+            target: projectId,
+            reason: justification,
+            dryRun: false,
+            details: {
+              requestId: r.id,
+              updatedPending: r.updated,
+              requestedThreshold: body.data.monthlyThreshold,
+              ceiling: decision.ceiling,
+            },
+          });
+          return r;
         });
         if (created.conflict) {
           // One pending request per project, and another requester's is never overwritten (FinOps decides it).
@@ -357,19 +372,6 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           });
           return;
         }
-        await deps.audit.append({
-          actor: who.email,
-          action: 'threshold_request.create',
-          target: projectId,
-          reason: body.data.justification!.trim(),
-          dryRun: false,
-          details: {
-            requestId: created.id,
-            updatedPending: created.updated,
-            requestedThreshold: body.data.monthlyThreshold,
-            ceiling: decision.ceiling,
-          },
-        });
         res.status(202).json({
           outcome: 'exception_requested',
           requestId: created.id,
@@ -394,30 +396,33 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         updatedBy: who.email,
         updatedAt: now,
       };
-      await deps.store.upsertPolicy(next);
-      await deps.audit.append({
-        actor: who.email,
-        action: 'policy.update',
-        target: projectId,
-        dryRun: false,
-        details: {
-          before: current
-            ? {
-                monthlyThreshold: current.monthlyThreshold,
-                capMode: current.capMode,
-                hardCapMarginPct: current.hardCapMarginPct,
-                pacingEnabled: current.pacingEnabled,
-              }
-            : null,
-          after: {
-            monthlyThreshold: next.monthlyThreshold,
-            capMode: next.capMode,
-            hardCapMarginPct: next.hardCapMarginPct,
-            pacingEnabled: next.pacingEnabled,
+      await deps.writes(async tx => {
+        await tx.store.upsertPolicy(next);
+        await tx.outbox.queueBudgetSync(projectId, now);
+        await tx.audit.append({
+          actor: who.email,
+          action: 'policy.update',
+          target: projectId,
+          dryRun: false,
+          details: {
+            before: current
+              ? {
+                  monthlyThreshold: current.monthlyThreshold,
+                  capMode: current.capMode,
+                  hardCapMarginPct: current.hardCapMarginPct,
+                  pacingEnabled: current.pacingEnabled,
+                }
+              : null,
+            after: {
+              monthlyThreshold: next.monthlyThreshold,
+              capMode: next.capMode,
+              hardCapMarginPct: next.hardCapMarginPct,
+              pacingEnabled: next.pacingEnabled,
+            },
           },
-        },
+        });
       });
-      res.json({ outcome: 'applied', policy: next });
+      res.json({ outcome: 'applied', policy: next, budgetSync: 'PENDING' });
     }),
   );
 

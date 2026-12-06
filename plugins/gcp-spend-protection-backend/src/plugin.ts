@@ -5,7 +5,6 @@ import {
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceRef } from '@backstage/plugin-catalog-node';
 import {
-  createDatabaseAuditLog,
   createUserIdentityResolver,
   gcpCoreServiceRef,
 } from '@belayline/backstage-plugin-gcp-core-node';
@@ -23,8 +22,9 @@ import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
 import { createLockedTask } from './jobs/lockedTask';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
 import { createPushRouter } from './pubsub/pushRouter';
-import { applyMigrations, AUDIT_TABLE } from './store/migrations';
+import { applyMigrations } from './store/migrations';
 import { createSpendStore } from './store/SpendStore';
+import { createTransactionalWrites } from './store/transactionalWrites';
 
 /**
  * Backend plugin of gcp-spend-protection (New Backend System). Routes are mounted under
@@ -121,7 +121,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             projects: deps.gcpCore.projects,
             store,
             environments: config?.environments ?? {},
-            audit: createDatabaseAuditLog({ knex, table: AUDIT_TABLE }),
+            writes: createTransactionalWrites(knex),
           }),
         );
 

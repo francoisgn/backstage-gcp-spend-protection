@@ -73,6 +73,7 @@ function setup(
     groups?: string[];
     resolverDown?: boolean;
     pendingOfAnother?: boolean;
+    auditDown?: boolean;
   } = {},
 ) {
   const allowed = new Set(opts.allowed ?? [gcpSpendProjectReadPermission.name]);
@@ -94,8 +95,46 @@ function setup(
   const audit = createInMemoryAuditLog({ now: () => now });
   const saved: ProjectPolicy[] = [];
   const requests: any[] = [];
+  const queued: string[] = [];
   const deps: ProjectsRouterDeps = {
-    audit,
+    // A fake transaction: writes are staged and only kept when the whole unit succeeds (audit included).
+    async writes(fn) {
+      const staged = {
+        saved: [] as ProjectPolicy[],
+        requests: [] as any[],
+        queued: [] as string[],
+        audit: [] as any[],
+      };
+      const result = await fn({
+        store: {
+          async upsertPolicy(p: ProjectPolicy) {
+            staged.saved.push(p);
+          },
+          async createThresholdRequest(r: any) {
+            if (opts.pendingOfAnother)
+              return { id: 6, updated: false, conflict: true };
+            staged.requests.push(r);
+            return { id: 7, updated: false, conflict: false };
+          },
+        },
+        outbox: {
+          async queueBudgetSync(projectId: string) {
+            staged.queued.push(projectId);
+          },
+        },
+        audit: {
+          async append(entry: any) {
+            if (opts.auditDown) throw new Error('audit table unavailable');
+            staged.audit.push(entry);
+          },
+        },
+      });
+      saved.push(...staged.saved);
+      requests.push(...staged.requests);
+      queued.push(...staged.queued);
+      for (const e of staged.audit) await audit.append(e);
+      return result;
+    },
     environments: {
       'env-a': {
         defaultThreshold: 500,
@@ -159,15 +198,6 @@ function setup(
             }
           : undefined;
       },
-      async upsertPolicy(p: ProjectPolicy) {
-        saved.push(p);
-      },
-      async createThresholdRequest(r: any) {
-        if (opts.pendingOfAnother)
-          return { id: 6, updated: false, conflict: true };
-        requests.push(r);
-        return { id: 7, updated: false, conflict: false };
-      },
       async knownProjectIds() {
         return ['demo-project-001', 'demo-project-003', 'demo-project-orphan'];
       },
@@ -176,7 +206,7 @@ function setup(
   void DEFAULT_GROWTH_CONFIG;
   const app = express();
   app.use(createProjectsRouter(deps));
-  return { app, deps, audit, saved, requests };
+  return { app, deps, audit, saved, requests, queued };
 }
 
 const CONFIGURE = [
@@ -296,8 +326,10 @@ describe('PUT /v1/projects/:projectId/policy', () => {
   const put = (app: express.Express, projectId: string, body: object) =>
     request(app).put(`/v1/projects/${projectId}/policy`).send(body);
 
-  it('applies a change within policy, keeps the budget link and audits it', async () => {
-    const { app, saved, audit, requests } = setup({ allowed: CONFIGURE });
+  it('applies a change within policy, keeps the budget link, queues the budget sync and audits it', async () => {
+    const { app, saved, audit, requests, queued } = setup({
+      allowed: CONFIGURE,
+    });
     const res = await put(app, 'demo-project-001', {
       monthlyThreshold: 800,
       capMode: 'SOFT',
@@ -318,6 +350,8 @@ describe('PUT /v1/projects/:projectId/policy', () => {
       updatedAt: now,
     });
     expect(requests).toHaveLength(0);
+    expect(queued).toEqual(['demo-project-001']);
+    expect(res.body.budgetSync).toBe('PENDING');
     expect(audit.entries).toEqual([
       expect.objectContaining({
         actor: 'dev@example.com',
@@ -409,6 +443,24 @@ describe('PUT /v1/projects/:projectId/policy', () => {
       currency: 'EUR',
     });
   });
+
+  it.each([
+    [{ monthlyThreshold: 800, capMode: 'SOFT' }],
+    [{ monthlyThreshold: 9000, capMode: 'SOFT', justification: 'launch' }],
+  ])(
+    'keeps nothing when the audit cannot be written (one transaction): %j',
+    async body => {
+      const { app, saved, requests, queued } = setup({
+        allowed: CONFIGURE,
+        auditDown: true,
+      });
+      const res = await put(app, 'demo-project-001', body);
+      expect(res.status).toBe(500);
+      expect(saved).toEqual([]);
+      expect(requests).toEqual([]);
+      expect(queued).toEqual([]);
+    },
+  );
 
   it('answers 400 on an invalid body', async () => {
     const { app } = setup({ allowed: CONFIGURE });
