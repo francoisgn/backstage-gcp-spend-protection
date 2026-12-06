@@ -459,4 +459,29 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
       justification: 'first',
     });
   });
+
+  it('topServices: the 3 most expensive services of the latest snapshot, most expensive first', async () => {
+    const row = (serviceId: string, netCost: number, usageDate: string) => ({
+      projectId: 'demo-project-007',
+      usageDate,
+      serviceId,
+      skuId: '*',
+      serviceDescription: `Service ${serviceId}`,
+      skuDescription: null,
+      netCost,
+    });
+    await store.upsertTopSkus([
+      row('s-old', 999, '2026-11-09'),
+      row('s1', 10, '2026-11-10'),
+      row('s2', 40, '2026-11-10'),
+      row('s3', 30, '2026-11-10'),
+      row('s4', 20, '2026-11-10'),
+    ]);
+    const top = await store.topServices(['demo-project-007']);
+    expect(top['demo-project-007'].map(s => [s.serviceId, s.netCost])).toEqual([
+      ['s2', 40],
+      ['s3', 30],
+      ['s4', 20],
+    ]);
+  });
 });

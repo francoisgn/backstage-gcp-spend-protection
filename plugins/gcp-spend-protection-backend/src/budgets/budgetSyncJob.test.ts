@@ -187,6 +187,23 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       }
     });
 
+    it('a SHADOW row is left alone while shadow mode lasts, and synced once the plugin goes active', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const shadowDeps = deps({ config: config({ mode: 'shadow' }) });
+      await runBudgetSync(shadowDeps.base);
+      expect(shadowDeps.audit.entries).toHaveLength(1);
+      // Shadow mode, later: the SHADOW row is not handled again (no second shadow_skip).
+      await runBudgetSync({ ...shadowDeps.base, now: () => at(600) });
+      expect(shadowDeps.audit.entries).toHaveLength(1);
+      // Go-live: the same row is picked up without a new save.
+      const { base, budgets } = deps({ now: () => at(601) });
+      expect(await runBudgetSync(base)).toMatchObject({ synced: 1 });
+      expect(budgets.budgets.size).toBe(1);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('SYNCED');
+    });
+
     it('re-reads and retries once on an etag conflict', async () => {
       await savePolicy('demo-project-001', 500, T0);
       const { base, budgets } = deps();

@@ -116,6 +116,29 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     expect(itsm.events).toHaveLength(1);
   });
 
+  it('a failed ITSM event fails the request in the run: no mail without its ticket, retried later', async () => {
+    const { id } = await request();
+    const { base, notifications, itsm } = deps();
+    const record = itsm.recordEvent.bind(itsm);
+    let down = true;
+    itsm.recordEvent = async e =>
+      down ? { status: 'failed', error: 'jira down' } : record(e);
+    expect(await runRequestNotifications(base)).toMatchObject({
+      status: 'failed',
+      notified: 0,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(notifications.outbox).toEqual([]);
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.notified_at).toBeNull();
+    expect(row.notification_attempts).toBe(1);
+    down = false;
+    await runRequestNotifications({ ...base, now: () => at(30) });
+    expect(notifications.outbox).toHaveLength(1);
+    expect(notifications.outbox[0].text).toContain('SIM-1');
+  });
+
   const skippingNotifications = () => {
     const n = createSimulatedNotificationProvider();
     const send = n.send.bind(n);

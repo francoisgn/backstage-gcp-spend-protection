@@ -72,4 +72,28 @@ describeWithPostgres('createTransactionalWrites on PostgreSQL 16', () => {
       await knex('spend_budget_sync').where({ project_id: 'demo-project-002' }),
     ).toEqual([]);
   });
+
+  it('the audit row is in the same transaction: a failure after it rolls the audit row back too', async () => {
+    const writes = createTransactionalWrites(knex);
+    const before = await knex('spend_audit_log').count({ n: '*' });
+    await expect(
+      writes(async tx => {
+        await tx.audit.append({
+          actor: 'owner@example.com',
+          action: 'policy.update',
+          target: 'demo-project-003',
+          dryRun: false,
+        });
+        await tx.store.upsertPolicy({
+          ...policy,
+          projectId: 'demo-project-003',
+        });
+        throw new Error('the request failed after the audit row');
+      }),
+    ).rejects.toThrow('after the audit row');
+    expect(await knex('spend_audit_log').count({ n: '*' })).toEqual(before);
+    expect(
+      await createSpendStore(knex).getPolicy('demo-project-003'),
+    ).toBeUndefined();
+  });
 });

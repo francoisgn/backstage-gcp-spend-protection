@@ -250,6 +250,34 @@ describe('ProjectSpendPage', () => {
     expect(within(section).getByText(/not this month/)).toBeInTheDocument();
   });
 
+  it('reloads quietly after a save (rows stay on screen), and a failed reload still shows the error', async () => {
+    let failNext = false;
+    let releaseReload: () => void = () => {};
+    const api = fakeApi({
+      listProjects: jest.fn(async () => {
+        if (!failNext) return { periodKey: '2026-12', projects: [project()] };
+        await new Promise<void>(r => {
+          releaseReload = r;
+        });
+        throw new GcpSpendApiError(503, 'UPSTREAM_UNAVAILABLE', 'export down');
+      }),
+    });
+    renderPage(api);
+    const row = await screen.findByRole('row', { name: /Demo A/ });
+    await userEvent.click(
+      within(row).getByRole('button', { name: /configure/i }),
+    );
+    failNext = true;
+    await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    // While the reload runs, the rows stay (no loading screen).
+    expect(screen.queryByText(/loading/i)).toBeNull();
+    expect(screen.getByRole('row', { name: /Demo A/ })).toBeInTheDocument();
+    await act(async () => releaseReload());
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /unavailable.*export down/i,
+    );
+  });
+
   it('offers Configure only on projects the user may configure, and opens the drawer', async () => {
     renderPage(
       fakeApi({
