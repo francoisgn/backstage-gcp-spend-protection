@@ -33,6 +33,8 @@ workload stop, quota override) with a safety margin. Shadow mode by default. Sta
 | Pub/Sub budget messages several times a day, each one an email | One alert per project, signal and period; repeated ticks counted, an acknowledged alert never reopened |
 | "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action |
 
+![The /gcp-spend page in shadow mode, synthetic data: three projects with month-to-date spend, threshold or environment default, % of threshold, pacing (one WARNING with an open alert), cap mode, 30-day sparkline, top 3 services and budget sync state (a change request awaiting merge, a newer amount waiting for it with its reason, a shadow sync), then the user's pending exception request](docs/assets/gcp-spend-page.png)
+
 ## Architecture
 
 ![Architecture: frontend and backend plugins on gcp-core, pure engines in -common, PostgreSQL, BigQuery billing export, Budgets API, OIDC Pub/Sub push, opt-in reversible caps](docs/diagrams/architecture.svg)
