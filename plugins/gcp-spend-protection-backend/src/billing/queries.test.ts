@@ -1,0 +1,68 @@
+import { buildCostQueries, quoteTable } from './queries';
+
+describe('quoteTable', () => {
+  it('quotes a validated <project>.<dataset>.<table> in backticks', () => {
+    expect(
+      quoteTable('billing-project.billing_ds.gcp_billing_export_v1_ABC'),
+    ).toBe('`billing-project.billing_ds.gcp_billing_export_v1_ABC`');
+  });
+
+  it.each([
+    'x',
+    'a.b',
+    'p-roject.d.t`; DROP',
+    'proj.ds.t--',
+    'Proj.ds.t',
+    'proj.ds.t.u',
+  ])('refuses %p (identifiers cannot be bound as parameters)', name => {
+    expect(() => quoteTable(name)).toThrow('invalid billing export table');
+  });
+});
+
+describe('buildCostQueries', () => {
+  const now = new Date('2026-11-20T10:30:00Z');
+  const q = buildCostQueries({
+    table: 'billing-project.billing_ds.export_v1',
+    now,
+    baselineDays: 28,
+  });
+
+  it('computes net cost as cost plus the credits (negative amounts), as the official sample queries do', () => {
+    for (const sql of [q.daily.sql, q.hourly.sql]) {
+      expect(sql).toContain('SUM(cost)');
+      expect(sql).toContain('UNNEST(credits)');
+    }
+  });
+
+  it('filters on usage_start_time with named parameters, never by concatenating values', () => {
+    expect(q.daily.sql).toContain('usage_start_time >= @from');
+    expect(q.hourly.sql).toContain('usage_start_time >= @from');
+    expect(q.daily.sql).not.toContain('2026');
+    expect(q.hourly.sql).not.toContain('2026');
+  });
+
+  it('reads daily slices from the earlier of the month start and the baseline window (+1 day)', () => {
+    // 2026-11-20 minus 29 days = 2026-10-22, earlier than 2026-11-01
+    expect(q.daily.params).toEqual({ from: new Date('2026-10-22T00:00:00Z') });
+    const early = buildCostQueries({
+      table: 'billing-project.ds.t1',
+      now: new Date('2026-11-20T00:00:00Z'),
+      baselineDays: 7,
+    });
+    expect(early.daily.params).toEqual({
+      from: new Date('2026-11-01T00:00:00Z'),
+    });
+  });
+
+  it('reads the last 72 complete-or-current hours for the hourly slices', () => {
+    expect(q.hourly.params).toEqual({ from: new Date('2026-11-17T10:00:00Z') });
+    expect(q.hourly.sql).toContain('TIMESTAMP_TRUNC(usage_start_time, HOUR)');
+  });
+
+  it('reads freshness as the latest export_time', () => {
+    expect(q.freshness.sql).toContain('MAX(export_time)');
+    expect(q.freshness.params).toEqual({
+      from: new Date('2026-11-17T10:00:00Z'),
+    });
+  });
+});

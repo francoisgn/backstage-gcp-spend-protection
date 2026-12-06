@@ -1,0 +1,72 @@
+/**
+ * BigQuery queries on the standard usage cost export (ADR 0002). Columns per
+ * https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables/standard-usage (read 2026-12-06):
+ * `cost`, repeated `credits` (`amount`), `usage_start_time` (hourly windows), `project.id`, `export_time`.
+ * Net cost = cost + sum of credit amounts, as in the official example queries (credits are shown as negative
+ * amounts there). The table name comes from configuration only and is validated: identifiers cannot be bound.
+ */
+import type { BigQueryQuery } from '@belayline/backstage-plugin-gcp-core-node';
+
+const TABLE =
+  /^[a-z][a-z0-9-]{4,28}[a-z0-9](?::[a-z0-9-]+)?\.[A-Za-z0-9_]{1,1024}\.[A-Za-z0-9_]{1,1024}$/;
+
+export function quoteTable(name: string): string {
+  if (!TABLE.test(name)) throw new Error('invalid billing export table name');
+  return `\`${name}\``;
+}
+
+const NET_COST =
+  'SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0))';
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+export interface CostQueries {
+  daily: BigQueryQuery;
+  hourly: BigQueryQuery;
+  freshness: BigQueryQuery;
+}
+
+export function buildCostQueries(options: {
+  table: string;
+  now: Date;
+  baselineDays: number;
+  location?: string;
+  projectId?: string;
+}): CostQueries {
+  const table = quoteTable(options.table);
+  const nowMs = options.now.getTime();
+  const today = Math.floor(nowMs / DAY) * DAY;
+  const monthStart = Date.UTC(
+    options.now.getUTCFullYear(),
+    options.now.getUTCMonth(),
+    1,
+  );
+  const dailyFrom = new Date(
+    Math.min(monthStart, today - (options.baselineDays + 1) * DAY),
+  );
+  const hourlyFrom = new Date(Math.floor(nowMs / HOUR) * HOUR - 72 * HOUR);
+  const common = { location: options.location, projectId: options.projectId };
+  return {
+    daily: {
+      ...common,
+      sql: `SELECT project.id AS project_id, FORMAT_DATE('%F', DATE(usage_start_time)) AS usage_date, ${NET_COST} AS net_cost
+FROM ${table}
+WHERE usage_start_time >= @from AND project.id IS NOT NULL
+GROUP BY project_id, usage_date`,
+      params: { from: dailyFrom },
+    },
+    hourly: {
+      ...common,
+      sql: `SELECT project.id AS project_id, TIMESTAMP_TRUNC(usage_start_time, HOUR) AS hour_start, ${NET_COST} AS net_cost
+FROM ${table}
+WHERE usage_start_time >= @from AND project.id IS NOT NULL
+GROUP BY project_id, hour_start`,
+      params: { from: hourlyFrom },
+    },
+    freshness: {
+      ...common,
+      sql: `SELECT MAX(export_time) AS export_time FROM ${table} WHERE usage_start_time >= @from`,
+      params: { from: hourlyFrom },
+    },
+  };
+}
