@@ -1,0 +1,466 @@
+import {
+  acknowledgeAlert as acknowledgeTransition,
+  AlertSignal,
+  AlertStatus,
+  alertDedupKey,
+  applySignal,
+  ApplySignalResult,
+  CapMode,
+  PacingConfig,
+  resolveIfStale,
+  SignalType,
+  SpendAlert,
+} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { Knex } from 'knex';
+
+/** A project's spend policy (spec §6.1 `spend_project_policies`). */
+export interface ProjectPolicy {
+  projectId: string;
+  environment: string | null;
+  monthlyThreshold: number;
+  currency: string | null;
+  capMode: CapMode;
+  hardCapMarginPct: number | null;
+  enforcementProvider: string | null;
+  pacingEnabled: boolean;
+  pacingConfig: Partial<PacingConfig> | null;
+  /** `billingAccounts/<id>/budgets/<budget-id>` of the Cloud Billing budget mirrored for this project. */
+  budgetResourceName: string | null;
+  isCapped?: boolean;
+  cappedAt?: Date | null;
+  updatedBy: string;
+  updatedAt: Date;
+}
+
+export interface BudgetEventRecord {
+  messageId: string;
+  projectId: string | null;
+  budgetId: string;
+  costAmount: number;
+  budgetAmount: number;
+  thresholdPct: number | null;
+  kind: string;
+  receivedAt: Date;
+}
+
+export interface StoredAlert extends SpendAlert {
+  id: number;
+}
+
+export interface AlertFilter {
+  projectIds?: string[];
+  status?: AlertStatus[];
+  signalTypes?: SignalType[];
+}
+
+export type StoreAckResult =
+  | { ok: true; alert: StoredAlert }
+  | { ok: false; error: 'not_found' | 'note_required' | 'invalid_transition' };
+
+export interface SpendStore {
+  getPolicy(projectId: string): Promise<ProjectPolicy | undefined>;
+  listPolicies(projectIds?: string[]): Promise<ProjectPolicy[]>;
+  upsertPolicy(policy: ProjectPolicy): Promise<void>;
+  findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
+  hasBudgetEvent(messageId: string): Promise<boolean>;
+  recordBudgetEvent(
+    event: BudgetEventRecord,
+  ): Promise<'inserted' | 'duplicate'>;
+  applyAlertSignal(
+    signal: AlertSignal,
+  ): Promise<ApplySignalResult & { id: number }>;
+  getAlert(id: number): Promise<StoredAlert | undefined>;
+  listAlerts(filter?: AlertFilter): Promise<StoredAlert[]>;
+  acknowledgeAlert(
+    id: number,
+    actorEmail: string,
+    note: string,
+    now: Date,
+  ): Promise<StoreAckResult>;
+  resolveStaleAlerts(
+    now: Date,
+    currentPeriodKey: string,
+    quietHours: number,
+  ): Promise<number>;
+  upsertDailyCosts(
+    rows: Array<{ projectId: string; usageDate: string; netCost: number }>,
+  ): Promise<void>;
+  upsertHourlyCosts(
+    rows: Array<{ projectId: string; hourStart: Date; netCost: number }>,
+  ): Promise<void>;
+  upsertTopSkus(
+    rows: Array<{
+      projectId: string;
+      usageDate: string;
+      serviceId: string;
+      skuId: string;
+      serviceDescription: string | null;
+      skuDescription: string | null;
+      netCost: number;
+    }>,
+  ): Promise<void>;
+  dailyCosts(
+    projectId: string,
+    fromDate: string,
+    toDate: string,
+  ): Promise<Array<{ usageDate: string; netCost: number }>>;
+  hourlyCosts(
+    projectId: string,
+    from: Date,
+    to: Date,
+  ): Promise<Array<{ hourStart: Date; netCost: number }>>;
+  purgeRetention(
+    now: Date,
+  ): Promise<{ daily: number; hourly: number; topSkus: number }>;
+  startJobRun(jobName: string, now: Date): Promise<number>;
+  finishJobRun(
+    id: number,
+    status: 'succeeded' | 'failed' | 'skipped',
+    now: Date,
+    details?: Record<string, unknown>,
+  ): Promise<void>;
+  setState(key: string, value: unknown, now: Date): Promise<void>;
+  getState<T = unknown>(key: string): Promise<T | undefined>;
+}
+
+/** Retention of the cached billing export slices (spec §6.1). */
+export const RETENTION = { dailyDays: 90, hourlyHours: 72 } as const;
+
+const num = (v: unknown): number =>
+  v === null || v === undefined ? 0 : Number(v);
+const isoDate = (v: unknown): string =>
+  v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10);
+
+const budgetIdOf = (resourceName: string | null) =>
+  resourceName ? resourceName.split('/').pop() ?? null : null;
+
+function toPolicy(r: any): ProjectPolicy {
+  return {
+    projectId: r.project_id,
+    environment: r.environment,
+    monthlyThreshold: num(r.monthly_threshold),
+    currency: r.currency,
+    capMode: r.cap_mode,
+    hardCapMarginPct: r.hard_cap_margin_pct,
+    enforcementProvider: r.enforcement_provider,
+    pacingEnabled: r.pacing_enabled,
+    pacingConfig: r.pacing_config_json,
+    budgetResourceName: r.budget_resource_name,
+    isCapped: r.is_capped,
+    cappedAt: r.capped_at,
+    updatedBy: r.updated_by,
+    updatedAt: r.updated_at,
+  };
+}
+
+function toAlert(r: any): StoredAlert {
+  return {
+    id: Number(r.id),
+    dedupKey: r.dedup_key,
+    projectId: r.project_id,
+    signalType: r.signal_type,
+    severity: r.severity,
+    periodKey: r.period_key,
+    thresholdPct: r.threshold_pct ?? undefined,
+    basis: r.basis ?? undefined,
+    status: r.status,
+    currentCost: num(r.current_cost),
+    occurrences: r.occurrences,
+    openedAt: r.opened_at,
+    lastSignalAt: r.last_signal_at,
+    acknowledgedAt: r.acked_at ?? undefined,
+    ackedBy: r.acked_by ?? undefined,
+    ackedNote: r.acked_note ?? undefined,
+    resolvedAt: r.resolved_at ?? undefined,
+    resolution: r.resolution ?? undefined,
+    details: r.details_json ?? {},
+  };
+}
+
+function alertRow(a: SpendAlert) {
+  return {
+    dedup_key: a.dedupKey,
+    project_id: a.projectId,
+    signal_type: a.signalType,
+    severity: a.severity,
+    period_key: a.periodKey,
+    threshold_pct: a.thresholdPct ?? null,
+    basis: a.basis ?? null,
+    status: a.status,
+    current_cost: a.currentCost,
+    details_json: JSON.stringify(a.details ?? {}),
+    occurrences: a.occurrences,
+    opened_at: a.openedAt,
+    last_signal_at: a.lastSignalAt,
+    acked_at: a.acknowledgedAt ?? null,
+    acked_by: a.ackedBy ?? null,
+    acked_note: a.ackedNote ?? null,
+    resolved_at: a.resolvedAt ?? null,
+    resolution: a.resolution ?? null,
+  };
+}
+
+const UNIQUE_VIOLATION = '23505';
+
+/** PostgreSQL implementation of the store (Knex). Audit and enforcement logs have no update or delete here. */
+export function createSpendStore(knex: Knex): SpendStore {
+  async function applyOnce(signal: AlertSignal) {
+    return knex.transaction(async trx => {
+      const key = alertDedupKey(signal);
+      const active = await trx('spend_alerts')
+        .where({ dedup_key: key })
+        .whereNot({ status: 'RESOLVED' })
+        .forUpdate()
+        .first();
+      const result = applySignal(active ? toAlert(active) : undefined, signal);
+      if (result.action === 'create') {
+        const [row] = await trx('spend_alerts')
+          .insert(alertRow(result.alert))
+          .returning('id');
+        return { ...result, id: Number(row.id ?? row) };
+      }
+      await trx('spend_alerts')
+        .where({ id: active.id })
+        .update(alertRow(result.alert));
+      return { ...result, id: Number(active.id) };
+    });
+  }
+
+  return {
+    async getPolicy(projectId) {
+      const r = await knex('spend_project_policies')
+        .where({ project_id: projectId })
+        .first();
+      return r ? toPolicy(r) : undefined;
+    },
+    async listPolicies(projectIds) {
+      const q = knex('spend_project_policies')
+        .select('*')
+        .orderBy('project_id');
+      if (projectIds) q.whereIn('project_id', projectIds);
+      return (await q).map(toPolicy);
+    },
+    async upsertPolicy(p) {
+      await knex('spend_project_policies')
+        .insert({
+          project_id: p.projectId,
+          environment: p.environment,
+          monthly_threshold: p.monthlyThreshold,
+          currency: p.currency,
+          cap_mode: p.capMode,
+          hard_cap_margin_pct: p.hardCapMarginPct,
+          enforcement_provider: p.enforcementProvider,
+          pacing_enabled: p.pacingEnabled,
+          pacing_config_json: p.pacingConfig
+            ? JSON.stringify(p.pacingConfig)
+            : null,
+          budget_resource_name: p.budgetResourceName,
+          budget_id: budgetIdOf(p.budgetResourceName),
+          is_capped: p.isCapped ?? false,
+          capped_at: p.cappedAt ?? null,
+          updated_by: p.updatedBy,
+          updated_at: p.updatedAt,
+        })
+        .onConflict('project_id')
+        .merge();
+    },
+    async findPolicyByBudgetId(budgetId) {
+      const r = await knex('spend_project_policies')
+        .where({ budget_id: budgetId })
+        .first();
+      return r ? toPolicy(r) : undefined;
+    },
+    async hasBudgetEvent(messageId) {
+      const r = await knex('spend_budget_events')
+        .where({ message_id: messageId })
+        .first('message_id');
+      return Boolean(r);
+    },
+    async recordBudgetEvent(e) {
+      const inserted = await knex('spend_budget_events')
+        .insert({
+          message_id: e.messageId,
+          project_id: e.projectId,
+          budget_id: e.budgetId,
+          cost_amount: e.costAmount,
+          budget_amount: e.budgetAmount,
+          threshold_pct: e.thresholdPct,
+          kind: e.kind,
+          received_at: e.receivedAt,
+        })
+        .onConflict('message_id')
+        .ignore()
+        .returning('message_id');
+      return inserted.length > 0 ? 'inserted' : 'duplicate';
+    },
+    async applyAlertSignal(signal) {
+      // Two concurrent first signals both see no active row; the partial unique index rejects the second insert,
+      // which is retried and then finds the row (and locks it) as an update.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await applyOnce(signal);
+        } catch (e: any) {
+          if (e?.code !== UNIQUE_VIOLATION || attempt >= 3) throw e;
+        }
+      }
+    },
+    async getAlert(id) {
+      const r = await knex('spend_alerts').where({ id }).first();
+      return r ? toAlert(r) : undefined;
+    },
+    async listAlerts(filter = {}) {
+      const q = knex('spend_alerts').select('*').orderBy('id');
+      if (filter.projectIds) q.whereIn('project_id', filter.projectIds);
+      if (filter.status) q.whereIn('status', filter.status);
+      if (filter.signalTypes) q.whereIn('signal_type', filter.signalTypes);
+      return (await q).map(toAlert);
+    },
+    async acknowledgeAlert(id, actorEmail, note, now) {
+      return knex.transaction(async trx => {
+        const r = await trx('spend_alerts').where({ id }).forUpdate().first();
+        if (!r) return { ok: false as const, error: 'not_found' as const };
+        const t = acknowledgeTransition(toAlert(r), actorEmail, note, now);
+        if (!t.ok) return t;
+        await trx('spend_alerts').where({ id }).update(alertRow(t.alert));
+        return { ok: true as const, alert: { ...t.alert, id: Number(id) } };
+      });
+    },
+    async resolveStaleAlerts(now, currentPeriodKey, quietHours) {
+      const rows = await knex('spend_alerts')
+        .whereNot({ status: 'RESOLVED' })
+        .select('*');
+      let count = 0;
+      for (const r of rows) {
+        const res = resolveIfStale(
+          toAlert(r),
+          now,
+          currentPeriodKey,
+          quietHours,
+        );
+        if (!res.resolved) continue;
+        // Guarded update: a signal that arrived meanwhile (newer last_signal_at) keeps the alert active.
+        const n = await knex('spend_alerts')
+          .where({ id: r.id, last_signal_at: r.last_signal_at })
+          .whereNot({ status: 'RESOLVED' })
+          .update({
+            status: 'RESOLVED',
+            resolved_at: now,
+            resolution: res.alert.resolution,
+          });
+        count += n;
+      }
+      return count;
+    },
+    async upsertDailyCosts(rows) {
+      if (rows.length === 0) return;
+      await knex('spend_cost_daily')
+        .insert(
+          rows.map(r => ({
+            project_id: r.projectId,
+            usage_date: r.usageDate,
+            net_cost: r.netCost,
+          })),
+        )
+        .onConflict(['project_id', 'usage_date'])
+        .merge(['net_cost']);
+    },
+    async upsertHourlyCosts(rows) {
+      if (rows.length === 0) return;
+      await knex('spend_cost_hourly')
+        .insert(
+          rows.map(r => ({
+            project_id: r.projectId,
+            hour_start: r.hourStart,
+            net_cost: r.netCost,
+          })),
+        )
+        .onConflict(['project_id', 'hour_start'])
+        .merge(['net_cost']);
+    },
+    async upsertTopSkus(rows) {
+      if (rows.length === 0) return;
+      await knex('spend_top_skus')
+        .insert(
+          rows.map(r => ({
+            project_id: r.projectId,
+            usage_date: r.usageDate,
+            service_id: r.serviceId,
+            sku_id: r.skuId,
+            service_description: r.serviceDescription,
+            sku_description: r.skuDescription,
+            net_cost: r.netCost,
+          })),
+        )
+        .onConflict(['project_id', 'usage_date', 'service_id', 'sku_id'])
+        .merge(['net_cost', 'service_description', 'sku_description']);
+    },
+    async dailyCosts(projectId, fromDate, toDate) {
+      const rows = await knex('spend_cost_daily')
+        .where({ project_id: projectId })
+        .whereBetween('usage_date', [fromDate, toDate])
+        .orderBy('usage_date')
+        .select('usage_date', 'net_cost');
+      return rows.map(r => ({
+        usageDate: isoDate(r.usage_date),
+        netCost: num(r.net_cost),
+      }));
+    },
+    async hourlyCosts(projectId, from, to) {
+      const rows = await knex('spend_cost_hourly')
+        .where({ project_id: projectId })
+        .where('hour_start', '>=', from)
+        .where('hour_start', '<', to)
+        .orderBy('hour_start')
+        .select('hour_start', 'net_cost');
+      return rows.map(r => ({
+        hourStart: new Date(r.hour_start),
+        netCost: num(r.net_cost),
+      }));
+    },
+    async purgeRetention(now) {
+      const dailyCut = new Date(
+        now.getTime() - RETENTION.dailyDays * 86_400_000,
+      )
+        .toISOString()
+        .slice(0, 10);
+      const hourlyCut = new Date(
+        now.getTime() - RETENTION.hourlyHours * 3_600_000,
+      );
+      const daily = await knex('spend_cost_daily')
+        .where('usage_date', '<', dailyCut)
+        .delete();
+      const hourly = await knex('spend_cost_hourly')
+        .where('hour_start', '<', hourlyCut)
+        .delete();
+      const topSkus = await knex('spend_top_skus')
+        .where('usage_date', '<', dailyCut)
+        .delete();
+      return { daily, hourly, topSkus };
+    },
+    async startJobRun(jobName, now) {
+      const [row] = await knex('spend_job_runs')
+        .insert({ job_name: jobName, started_at: now, status: 'running' })
+        .returning('id');
+      return Number(row.id ?? row);
+    },
+    async finishJobRun(id, status, now, details) {
+      await knex('spend_job_runs')
+        .where({ id })
+        .update({
+          status,
+          finished_at: now,
+          details_json: details ? JSON.stringify(details) : null,
+        });
+    },
+    async setState(key, value, now) {
+      await knex('spend_state')
+        .insert({ key, value_json: JSON.stringify(value), updated_at: now })
+        .onConflict('key')
+        .merge();
+    },
+    async getState<T>(key: string) {
+      const r = await knex('spend_state').where({ key }).first();
+      return r ? (r.value_json as T) : undefined;
+    },
+  };
+}

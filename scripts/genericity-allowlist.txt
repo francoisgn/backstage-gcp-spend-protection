@@ -20,3 +20,11 @@ email  .github/workflows/backstage-bump.yml  41898282+github-actions[bot]@users.
 email  .github/workflows/harness-sync.yml  41898282+github-actions[bot]@users.noreply.github.com  # same bot identity, in the vendored harness sync workflow
 # Fixed public identifiers that are product facts, not adopter values.
 url-host  docs/adr/0002-*  accounts.google.com  # issuer of Google-signed OIDC tokens, documented for Pub/Sub push authentication
+url-host  plugins/gcp-spend-protection-backend/src/pubsub/oidcVerifier*  accounts.google.com  # issuer check of Google-signed OIDC tokens (Pub/Sub push authentication docs), and its test
+# Synthetic project ids of the test fixtures (the `demo-*` style of gcp-core's simulated projects): not adopter values.
+gcp-project-id  plugins/*.test.ts  demo-project-001  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-002  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-normal  # synthetic simulator scenario project id
+gcp-project-id  plugins/*.test.ts  demo-pacing  # synthetic simulator scenario project id
+gcp-project-id  plugins/*.test.ts  demo-explosion  # synthetic simulator scenario project id
+gcp-project-id  plugins/*.test.ts  p-cost  # synthetic test fixture project id
