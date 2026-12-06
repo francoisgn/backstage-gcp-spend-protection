@@ -11,5 +11,26 @@ Newest first. Scope key: short and stable (`children.max`, `merge.policy`). One 
 `in force`, `replaced by <date>` or `lifted <date>`. Not here: architecture decisions (`docs/adr/`) and one-off
 answers that are not standing rules.
 
+The suite decisions D1–D12 are defined in
+[SUITE.md](https://github.com/francoisgn/backstage-gcp-core-specs/blob/master/docs/suite/SUITE.md); only those that
+bind this repository are recorded here.
+
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-06 | `upstream.issues` | Q8: forks and adopters report upstream first; `Upstream issues: ask` (the agent drafts, the owner approves). | Operator, session of 2026-12-06 (SUITE.md §7) | in force |
+| 2026-12-06 | `adopter.kit` | D12: the repository ships `HOW_TO_INTEGRATE.md`, `templates/` (config, wiring, Terraform IAM, GitLab and GitHub CI) and `docs/iam-permissions.md` as a public contract, Jira Data Center and Cloud, GitLab and GitHub. | Operator, session of 2026-12-06 (SUITE.md §6) | in force |
+| 2026-12-06 | `npm.publication` | D5: until npm publication, gcp-core packages are consumed as a Yarn git dependency pinned to a commit; a bump is a normal PR. | Operator, session of 2026-12-06 (SUITE.md §2) | in force |
+| 2026-12-06 | `npm.scope` | D4: packages are published under the `@belayline` scope (`@belayline/backstage-plugin-gcp-spend-protection`, `-backend`, `-common`, `-node`). | Operator, session of 2026-12-06 (SUITE.md §2) | in force |
+| 2026-12-06 | `core.shape` | D2: the shared foundation gcp-core is a service (`gcpCoreServiceRef`), not a plugin; this plugin uses its project resolver, BigQuery reader, GitOps provider, ITSM hook, notifications and helpers. | Operator, session of 2026-12-06 (SUITE.md §4) | in force |
+| 2026-12-06 | `writes.shadow` | Every external write goes through `shadowWrite()`; shadow mode is the default (`gcpSpendProtection.mode: shadow`); billing account unlinking is never implemented. | Operator, session of 2026-12-06 (SUITE.md §5, spec §5.3) | in force |
+| 2026-12-06 | `repo.genericity` | No company-specific value in the repository; everything is configuration with a neutral default or a placeholder, overridden by the adopter's YAML in GitOps. | Operator, session of 2026-12-06 (SUITE.md hard rules) | in force |
+
+## Proposed, awaiting the operator
+
+Deviations from the spec that an agent proposes (each with its ADR and a `status: needs-decision` issue). They do not
+bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
+table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
+
+- 2026-12-06 · `enforcement.native-cap-scope` · A native spend cap covers one project and one service, the spec's threshold a whole project: each configured eligible service gets a cap budget of the full hard-cap amount; ADR 0003. Source: Agent proposal, 2026-12-06. Status: proposed.
+- 2026-12-06 · `enforcement.cloud-run-zero` · Cloud Run is capped with manual scaling to 0 instances, not `maxScale=0` (max instances starts at 1); ADR 0003. Source: Agent proposal, 2026-12-06. Status: proposed.
+- 2026-12-06 · `engines.open-points` · Pacing in UTC calendar months, pacing indicator mapping, `baselineFloor` and `infoGrowthFactor` keys, a signal after RESOLVED opens a new alert, `allowedCapModes` with `hard_admin_only`; ADR 0005. Source: Agent proposal, 2026-12-06. Status: proposed.

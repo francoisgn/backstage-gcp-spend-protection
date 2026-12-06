@@ -148,9 +148,9 @@ step "Workflows (actionlint)" "docker" ".github/workflows/*" <<'CMD'
 docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:1.7.7 -color
 CMD
 
-step "JSON validity (schemas, settings)" "jq" "schemas/* .github/*.json .harness/config.json" <<'CMD'
+step "JSON validity (settings)" "jq" ".github/*.json .harness/config.json docs/diagrams/*.json" <<'CMD'
 shopt -s nullglob globstar
-files=(schemas/**/*.json .github/*.json .harness/config.json)
+files=(.github/*.json .harness/config.json docs/diagrams/*.json)
 for f in "${files[@]}"; do
   echo "jq empty $f"
   jq empty "$f"

@@ -1,0 +1,95 @@
+# How to integrate backstage-gcp-spend-protection into your Backstage
+
+> **Status: skeleton, pre-alpha.** The structure and the checks below are stable; what depends on code not written
+> yet is marked `🚧 Planned (LOT-00N)`. Nothing in this playbook may be filled in from memory: each lot
+> ([docs/LOTS.md](docs/LOTS.md)) adds its part and cites its sources.
+
+This is a playbook for a **human platform engineer** and for a **coding agent** working on their behalf, in the
+repository of the company that owns the Backstage instance and the Cloud Billing account. Follow the phases in order.
+Each step has the same shape: **Inputs**, **Do**, **Outputs**, **Stop and ask the operator if**.
+
+Rules for the agent, all phases:
+- You are in the **adopter's** repository, not in this one. Write only files the step names, on a branch, in a draft PR.
+- Never write a credential (key, token, service-account JSON) in a file, a PR, a comment or a log. Google access is
+  ADC or workload identity federation; other secrets come from environment variables (`${VAR}`).
+- Never guess a billing account, a project id, an environment name or a service account: read it, or ask.
+- **Keep `gcpSpendProtection.mode: shadow`** until phase 6 is green and the operator says otherwise. Never configure
+  billing account unlinking: the plugin does not offer it, on purpose (spec §5.3).
+- Keep a short log of what you found and decided; phase 7 reports from it.
+
+## Overview
+
+| Phase | Goal | Main output |
+|---|---|---|
+| 0 | Prerequisites are met | A go / no-go from the operator |
+| 1 | Inspect the target infrastructure | A written inventory (no files in the repo yet) |
+| 2 | Provision the billing signals (IaC) | Billing export, Pub/Sub topic and OIDC push subscription |
+| 3 | Grant least-privilege IAM | Bindings from `templates/terraform/` |
+| 4 | Install and configure the Backstage packages | Backend and frontend wired, `app-config` filled |
+| 5 | CI jobs (GitOps mode only) | Jobs from `templates/ci/` |
+| 6 | Verify, in shadow mode | A checklist, all green or explained |
+| 7 | Report upstream | Issues for every gap found |
+
+## Phase 0. Prerequisites
+
+- Backstage on the **New Backend System**, release close to `backstage.json` of this repository (1.57.4).
+- **gcp-core** installed and configured (project access resolver, BigQuery reader, GitOps and ITSM if used): see the
+  gcp-core repository's own playbook.
+- PostgreSQL as the Backstage database (SQLite is not supported).
+- **Stop and ask** if any of these is missing: the plugin cannot scope projects without gcp-core.
+
+## Phase 1. Inspect the target infrastructure
+
+1. **Billing account**: its id and currency (amounts are never converted). Whether it is a reseller account: native
+   spend caps are not available to reseller accounts (ADR 0003). **Stop and ask** for the id; never read it from a
+   screenshot or guess it.
+2. **Billing export**: is the *standard usage cost* export to BigQuery enabled, in which `<project>.<dataset>.<table>`
+   and location? ([Set up export](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-setup)).
+3. **Environments**: which environment names the company uses and how gcp-core resolves a project's environment.
+   They become the keys of `gcpSpendProtection.environments`.
+4. **Write path**: budgets changed directly through the API (`mutationMode: api`) or through merge requests to the IaC
+   repository (`mutationMode: gitops`, needs gcp-core GitOps)? **Stop and ask.**
+5. **ITSM** (Jira Data Center, Jira Cloud, GitLab or GitHub issues, webhook) for exception approvals and enforcement
+   records, through gcp-core.
+
+## Phase 2. Provision the billing signals (IaC, in the adopter's landing zone)
+
+- A Pub/Sub topic for budget notifications, and a **push subscription with OIDC authentication** to
+  `https://<backstage-host>/api/gcp-spend-protection/v1/pubsub/budget`, with a dedicated service account and an
+  explicit audience ([Authenticate push](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions)).
+- The billing export dataset readable by the plugin's service account.
+- `templates/terraform/` 🚧 Planned (LOT-001): reference snippets; adapt names, never copy values from this repo.
+- **Stop and ask** before creating anything in a shared landing zone.
+
+## Phase 3. IAM
+
+Grant exactly what [docs/iam-permissions.md](docs/iam-permissions.md) lists, on the resources it names, to the
+Backstage backend's service account. Enforcement roles are granted only if a hard-cap provider will be used.
+**Stop and ask** before any binding on the billing account.
+
+## Phase 4. Install and configure the Backstage packages
+
+1. Add `@belayline/backstage-plugin-gcp-spend-protection-backend` to the backend and
+   `@belayline/backstage-plugin-gcp-spend-protection` to the app (`templates/backend-wiring.ts`,
+   `templates/frontend-wiring.tsx`). 🚧 Planned (LOT-001/LOT-002): the packages are not published yet.
+2. Copy the keys you need from `templates/app-config.example.yaml` into the company's `app-config.yaml`; keep
+   `mode: shadow`; read ids from environment variables.
+
+## Phase 5. CI jobs (GitOps mode only)
+
+`templates/ci/gitlab/` and `templates/ci/github/` 🚧 Planned (LOT-002): validation of the budget files the plugin
+proposes in merge requests. Actions pinned by SHA, WIF bound to one protected branch, no long-lived key.
+
+## Phase 6. Verify, in shadow mode
+
+- `GET /api/gcp-spend-protection/v1/health` answers `{"status":"ok"}`.
+- 🚧 Planned (LOT-001): a test Pub/Sub message is accepted once, a redelivery is not counted twice, a request without a
+  valid OIDC token gets 401; the billing export scan reports its freshness; a simulated explosion raises a growth alert.
+
+## Phase 7. Report upstream
+
+**Upstream first** (SUITE.md §7): every problem, missing hook or hard-coded value found during these phases is
+reported upstream with the Fork change, bug or feature form of
+[francoisgn/backstage-gcp-spend-protection](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/new/choose)
+**before** any local patch, public-safe (no company name, id or URL). A local patch without an upstream issue is a
+defect of the integration.

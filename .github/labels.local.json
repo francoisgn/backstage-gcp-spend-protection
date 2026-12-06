@@ -1,3 +1,9 @@
 [
-  { "name": "area: example", "color": "1d76db", "axis": "area", "description": "Replace: project labels (area, module, tab…). A harness label redefined here takes these values." }
+  { "name": "area: frontend", "color": "1d76db", "axis": "area", "description": "plugins/gcp-spend-protection (Backstage frontend plugin)" },
+  { "name": "area: backend", "color": "1d76db", "axis": "area", "description": "plugins/gcp-spend-protection-backend and -node (New Backend System)" },
+  { "name": "area: engines", "color": "1d76db", "axis": "area", "description": "plugins/gcp-spend-protection-common (contracts and pure engines)" },
+  { "name": "area: templates", "color": "1d76db", "axis": "area", "description": "templates/ (app-config example, wiring, Terraform IAM, CI jobs)" },
+  { "name": "area: docs", "color": "1d76db", "axis": "area", "description": "HOW_TO_INTEGRATE.md, docs/, README" },
+  { "name": "area: ci", "color": "1d76db", "axis": "area", "description": ".github/workflows, scripts/local-check.sh, dependabot" },
+  { "name": "fork-change", "color": "5319e7", "axis": "tracking", "description": "Change made in a fork, reported upstream for triage and possible backport (AGENTS.md)" }
 ]

@@ -1,0 +1,22 @@
+# Genericity guard allow-list (scripts/genericity-check.py, docs/DECISIONS.md › repo.genericity).
+# One exception per line: `rule-id  path-glob  exact-text  # reason`. The glob uses fnmatch (`*` also matches `/`);
+# exact-text is the matched text as the check prints it (the host for url-host). Every entry needs a reason, and an
+# entry that matches nothing fails the check (no stale exception). Reviewed like code: a new entry is a decision.
+#
+# Official documentation hosts, cited as sources (AGENTS.md: "cite the official documentation").
+url-host  *  docs.cloud.google.com  # Google Cloud official documentation
+url-host  *  backstage.io  # Backstage official documentation
+url-host  *  docs.github.com  # GitHub official documentation
+url-host  *  yarnpkg.com  # Yarn official documentation
+# GitHub: one entry per owner (the text is github.com/<owner>), so no adopter organisation slips in.
+url-host  *  github.com/francoisgn  # this project's upstream, the suite and its Belayline harness (issue forms, badges, links)
+url-host  scripts/genericity-check.py  github.com/google-github-actions  # source of the project_id input format
+url-host  README.md  img.shields.io  # README technology badges (harness README standard)
+url-host  README.md  buymeacoffee.com  # suite README badge (SUITE.md §9)
+url-host  LICENSE  www.apache.org  # Apache License 2.0, verbatim text
+url-host  CODE_OF_CONDUCT.md  www.contributor-covenant.org  # Contributor Covenant, the code of conduct's source
+url-host  .coderabbit.yaml  docs.coderabbit.ai  # CodeRabbit configuration reference cited by its configuration file
+email  .github/workflows/backstage-bump.yml  41898282+github-actions[bot]@users.noreply.github.com  # the GitHub Actions bot's noreply commit identity (docs.github.com email reference)
+email  .github/workflows/harness-sync.yml  41898282+github-actions[bot]@users.noreply.github.com  # same bot identity, in the vendored harness sync workflow
+# Fixed public identifiers that are product facts, not adopter values.
+url-host  docs/adr/0002-*  accounts.google.com  # issuer of Google-signed OIDC tokens, documented for Pub/Sub push authentication

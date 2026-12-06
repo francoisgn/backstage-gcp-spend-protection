@@ -16,19 +16,40 @@ Skills: `/intent`, `/lot-start`, `/lot-finish`, `/local-check`, `/review-round`,
 <!-- harness:end harness -->
 
 ## The project
-<!-- To fill in: what the product does in 3 lines, its modules, what lives where. -->
+Apache-2.0 Backstage plugin for self-service FinOps budgets, pacing and fast-growth alerts, and reversible spend caps
+on Google Cloud projects, part of the Belayline GCP suite
+([SUITE.md](https://github.com/francoisgn/backstage-gcp-core-specs/blob/master/docs/suite/SUITE.md)). Four packages
+(ADR 0001, yarn workspace `plugins/*`): `plugins/gcp-spend-protection` (frontend, new frontend system),
+`plugins/gcp-spend-protection-backend` (New Backend System, PostgreSQL), `plugins/gcp-spend-protection-common`
+(isomorphic contracts and pure engines) and `plugins/gcp-spend-protection-node` (enforcement and notification
+extension points). Depends on gcp-core (project scoping, BigQuery reader, ITSM, GitOps, `shadowWrite()`). Intent:
+`docs/spec/gcp-spend-protection-spec.md`. Public contract for adopters: `templates/`, `HOW_TO_INTEGRATE.md`,
+`docs/iam-permissions.md`. Status: pre-alpha, built in lots (`docs/LOTS.md`).
 
 ## Build and tests
-<!-- To fill in: exact commands (tests, lint, coverage, build), what works in the Linux container and what
-     needs the Mac, how to replay the CI locally. -->
+- `bash scripts/local-check.sh` (`--quick` for changed paths): replays `.github/workflows/ci.yml` (markdownlint,
+  actionlint, JSON validity, README check, diagrams, genericity guard and its tests, harness docs checks, then the
+  Node workspace). A missing tool gives INCOMPLETE, never green.
+- Node `^24.15.0 || ^26.13.0`; from the root:
+  `yarn install --immutable && yarn tsc && yarn lint && yarn test --coverage && yarn build && yarn check:generated`.
+  `yarn test` must report more than 0 tests. Per package: `yarn workspace <name> test|lint|build`.
+- Database tests run against a real PostgreSQL 16 (SUITE.md §3, never SQLite): set `SPEND_TEST_PG_URL`
+  (CONTRIBUTING.md shows a throwaway local cluster); CI starts a service container.
+- Backstage release in `backstage.json` (1.57.4); upgrades with `yarn backstage-cli versions:bump` (ADR 0004).
 
 ## Project conventions
-<!-- To fill in: design system, sourced business rules, persistence. What replaces the harness goes in the
-     "Harness overrides" section of AGENTS.md, with its reason. -->
+- Genericity (`docs/DECISIONS.md` › `repo.genericity`): no company-specific value; everything is configuration.
+- English everywhere. Zod on every API payload; errors `{ error: { code, message, details? } }`.
+- Engines are pure (clock passed in), test-first, coverage ≥ 80 %.
+- Every external write through `shadowWrite()`, shadow mode by default, never unlink billing.
+- A change to a template, a config key, a permission or a route updates `HOW_TO_INTEGRATE.md`,
+  `templates/app-config.example.yaml` and `docs/iam-permissions.md` in the same PR.
 
 ## Branches and CI
-<!-- To fill in: branch model chosen (see BRANCHING-RELEASE.md: A develop → beta → master, or B a single
-     integration branch), protected branches (also in .harness/config.json), CI specifics. -->
+Model B: a single integration and default branch, `master`, protected. Branches `<type>/<short-name>` with type in
+lot, fix, feat, chore, docs. CI: `.github/workflows/ci.yml` (project checks, nothing on a draft) and
+`.github/workflows/harness.yml` (labels, hygiene, settings, docs, security).
 
 ## Project-specific labels
-<!-- To fill in: labels added in .github/labels.local.json (e.g. `area: …`, `type: lot`) and when to set them. -->
+In `.github/labels.local.json`: `area: frontend`, `area: backend`, `area: engines`, `area: templates`, `area: docs`,
+`area: ci` (one per issue at triage) and `fork-change` (reports from forks).

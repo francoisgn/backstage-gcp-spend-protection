@@ -1,0 +1,38 @@
+# IAM permissions
+
+Every permission the plugin's service account needs, why, and on which resource. Least privilege: grant only the
+rows of the features you enable. Google access is ADC or workload identity federation, never a key file. Sources are
+the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` (🚧 Planned, LOT-001) holds the bindings.
+
+## Read path (always)
+
+| Permission or role | Resource | Why | Source |
+|---|---|---|---|
+| `bigquery.jobs.create` (e.g. `roles/bigquery.jobUser`) | The project that runs the queries | Scan the billing export | [BigQuery access control](https://docs.cloud.google.com/bigquery/docs/access-control) |
+| `bigquery.tables.getData` (e.g. `roles/bigquery.dataViewer`) | The billing export dataset only | Read cost rows | same |
+| Whatever gcp-core's project resolver needs | See gcp-core | Scope projects to users | gcp-core `docs/iam-permissions.md` |
+
+## Budgets (`mutationMode: api`)
+
+| Permission or role | Resource | Why | Source |
+|---|---|---|---|
+| `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update one budget per project; `roles/billing.costsManager` ("Manage budgets and view and export cost information") holds these without billing administration | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
+| `pubsub.topics.setIamPolicy` | The budget notification topic | Required by the Budgets API when `notificationsRule.pubsubTopic` is set | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
+
+In `mutationMode: gitops` none of these is needed by the plugin: the adopter's IaC pipeline applies the budgets.
+
+## Push endpoint
+
+The Pub/Sub push subscription's own service account signs the OIDC token; the plugin checks its e-mail and audience.
+The plugin needs no Pub/Sub permission to receive.
+
+## Enforcement (only with a hard-cap provider, `mode: active`)
+
+| Provider | Permission | Resource | Source |
+|---|---|---|---|
+| `gcp-native-spend-cap` | `billing.resourcebudgets.configureSpendCap` (+ `billing.resourcebudgets.read`, `billing.resourcebudgets.write`, `resourcemanager.projects.get`) | Each capped project | [Manage spend cap budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps) |
+| `reversible-workload-stop` (Compute) | `compute.instances.list`, `compute.instances.stop`, `compute.instances.start` | Each capped project | [Compute IAM](https://docs.cloud.google.com/compute/docs/access/iam) |
+| `reversible-workload-stop` (Cloud Run) | `run.services.get`, `run.services.update` | Each capped project | [Cloud Run IAM](https://docs.cloud.google.com/run/docs/reference/iam/permissions) |
+| `reversible-workload-stop` (quotas) | `cloudquotas.quotas.update` | Each capped project | [QuotaPreference patch](https://docs.cloud.google.com/docs/quotas/reference/rest/v1/projects.locations.quotaPreferences/patch) |
+
+Never granted: `billing.resourceAssociations.delete` or any role that unlinks billing (spec §5.3).
