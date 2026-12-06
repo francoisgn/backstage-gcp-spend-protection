@@ -211,9 +211,7 @@ function setup(
       async knownProjectIds() {
         return ['demo-project-001', 'demo-project-003', 'demo-project-orphan'];
       },
-      async topServices(
-        ids: string[],
-      ): Promise<
+      async topServices(ids: string[]): Promise<
         Record<
           string,
           Array<{
@@ -623,6 +621,7 @@ describe('GET /v1/settings', () => {
       mutationMode: 'gitops',
       currency: 'EUR',
       enforcementProvider: 'dry-run',
+      canManage: false,
       environments: {
         'env-a': {
           defaultThreshold: 500,
@@ -639,6 +638,16 @@ describe('GET /v1/settings', () => {
   it('refuses a caller without the read permission', async () => {
     const { app } = setup({ allowed: [] });
     expect((await request(app).get('/v1/settings')).status).toBe(403);
+  });
+
+  it('tells the UI whether the caller holds gcp.spend.admin.manage (FinOps), the permission the backend decides on', async () => {
+    const { app } = setup({
+      allowed: [
+        gcpSpendProjectReadPermission.name,
+        gcpSpendAdminManagePermission.name,
+      ],
+    });
+    expect((await request(app).get('/v1/settings')).body.canManage).toBe(true);
   });
 });
 

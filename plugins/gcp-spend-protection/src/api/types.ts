@@ -68,6 +68,8 @@ export interface SpendSettings {
   mutationMode: 'api' | 'gitops';
   currency: string | null;
   enforcementProvider: string;
+  /** The caller holds `gcp.spend.admin.manage` (FinOps); absent from an older backend, read as false. */
+  canManage?: boolean;
   environments: Record<string, EnvironmentSettings>;
 }
 

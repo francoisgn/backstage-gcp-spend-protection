@@ -131,7 +131,8 @@ the next attempt opens a new one.
   `REFUSED` once closed without merge; a GitOps provider error is `FAILED`, retried with the same delays, and named
   in the job run). The backend refuses to start in `mode: active` with gcp-core shadow
   mode off while gcp-core's clients or GitOps provider are simulated (the error names the key).
-- `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency and environment guardrails;
+- `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency, environment guardrails and
+  `canManage` (the caller holds `gcp.spend.admin.manage`; additive field);
   `GET /v1/requests` lists only the caller's own exception requests.
 - An exception request (202 above) is sent once to `notifications.finopsRecipients` by the `spend-notify` job (every
   5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core

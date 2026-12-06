@@ -6,7 +6,7 @@ import {
   GcpSpendApiError,
   GcpSpendApi,
 } from '../api/GcpSpendClient';
-import type { ProjectSpend } from '../api/types';
+import type { ProjectSpend, SpendSettings } from '../api/types';
 import { PolicyDrawer } from './PolicyDrawer';
 import { fakeApi, project, settings } from './testData';
 
@@ -14,12 +14,13 @@ function renderDrawer(
   api: GcpSpendApi,
   p: ProjectSpend = project(),
   onSaved = jest.fn(),
+  s: SpendSettings = settings,
 ) {
   render(
     <TestApiProvider apis={[[gcpSpendApiRef, api]]}>
       <PolicyDrawer
         project={p}
-        settings={settings}
+        settings={s}
         onClose={jest.fn()}
         onSaved={onSaved}
       />
@@ -166,5 +167,52 @@ describe('PolicyDrawer', () => {
     renderDrawer(fakeApi(), project({ environment: 'unknown' }));
     expect(screen.getByText(/no policy/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  describe('FinOps (gcp.spend.admin.manage) decides as the backend does, not by the project access level', () => {
+    const adminOnly: SpendSettings = {
+      ...settings,
+      environments: {
+        dev: {
+          ...settings.environments.dev,
+          allowedCapModes: 'hard_admin_only',
+        },
+      },
+    };
+    const hardOption = () => screen.queryByRole('option', { name: /hard/i });
+
+    it('a FinOps admin saves above the ceiling directly: no exception request, no justification', async () => {
+      const api = fakeApi();
+      renderDrawer(api, project(), jest.fn(), { ...settings, canManage: true });
+      await setThreshold('800');
+      expect(screen.queryByLabelText(/justification/i)).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: /request exception/i }),
+      ).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: /save/i }));
+      expect(api.updatePolicy).toHaveBeenCalledWith('demo-project-001', {
+        monthlyThreshold: 800,
+        capMode: 'SOFT',
+        pacingEnabled: true,
+      });
+    });
+
+    it('hard_admin_only: offered to FinOps whatever its project access, never to a project admin without the permission', async () => {
+      renderDrawer(
+        fakeApi(),
+        project({ accessLevel: 'configure' }),
+        jest.fn(),
+        { ...adminOnly, canManage: true },
+      );
+      expect(hardOption()).not.toBeNull();
+    });
+
+    it('hard_admin_only: a gcp-core project admin without gcp.spend.admin.manage sees no hard cap', async () => {
+      renderDrawer(fakeApi(), project({ accessLevel: 'admin' }), jest.fn(), {
+        ...adminOnly,
+        canManage: false,
+      });
+      expect(hardOption()).toBeNull();
+    });
   });
 });

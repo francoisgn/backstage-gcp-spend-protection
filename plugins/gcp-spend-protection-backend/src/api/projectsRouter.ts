@@ -376,6 +376,11 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       res.json({
         ...deps.settings,
         currency: deps.currency ?? null,
+        // The permission PUT /policy decides on (above the ceiling, hard_admin_only): the UI offers what the backend applies.
+        canManage: await deps.access.isAllowed(
+          req,
+          gcpSpendAdminManagePermission,
+        ),
         environments: deps.environments,
       });
     }),

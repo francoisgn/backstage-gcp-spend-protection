@@ -46,13 +46,16 @@ export function PolicyDrawer(props: {
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
 
+  // Same rule as the backend (evaluatePolicyChange): FinOps is the holder of gcp.spend.admin.manage, not a project
+  // admin in gcp-core.
+  const isFinOps = settings.canManage === true;
   const hardAllowed =
     env?.allowedCapModes === 'soft_or_hard' ||
-    (env?.allowedCapModes === 'hard_admin_only' &&
-      project.accessLevel === 'admin');
+    (env?.allowedCapModes === 'hard_admin_only' && isFinOps);
   const amount = Number(threshold);
   const marginPct = Number(margin);
-  const aboveCeiling = !!env && amount > env.maxSelfServiceThreshold;
+  const aboveCeiling =
+    !!env && !isFinOps && amount > env.maxSelfServiceThreshold;
   const hard = capMode === 'HARD';
   const valid =
     !!env &&
