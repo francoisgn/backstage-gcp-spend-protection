@@ -97,8 +97,10 @@ applies budgets. **Do**:
    `templates/ci/gitlab/validate-budget-files.gitlab-ci.yml` (`include:` it). It needs no cloud access and no
    secret; keep the pinned SHA (pin the GitLab image by digest in your copy).
 3. Apply the merged files with your IaC: `templates/terraform/budgets.tf` builds one `google_billing_budget` per file,
-   the same budget as `mutationMode: api`. Its identity needs `roles/billing.costsManager` on the billing account
-   through workload identity federation bound to one protected branch, never a key. Keep the file's `displayName`
+   the same budget as `mutationMode: api`. Its identity needs `roles/billing.costsManager` on the billing account,
+   `pubsub.topics.setIamPolicy` on the notification topic and `resourcemanager.projects.get` on each project whose
+   file has no `projectNumber` (`docs/iam-permissions.md`), through workload identity federation bound to one
+   protected branch, never a key. Keep the file's `displayName`
    (`gcp-spend-protection <project-id>`) as the budget's display name: the plugin never sees the id of a budget your
    pipeline creates, so it ties the budget's first Pub/Sub notification to the project by that name and records its
    id (when `gcpSpendProtection.billingAccountId` is set, only for a budget of that billing account).

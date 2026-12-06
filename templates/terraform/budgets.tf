@@ -3,8 +3,9 @@
 # budget as `mutationMode: api` builds (plugins/gcp-spend-protection-common/src/engine/budget.ts): net of all credits,
 # calendar month, the file's thresholds and, when present, its Pub/Sub topic.
 # Resource: https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/billing_budget
-# The pipeline's identity needs roles/billing.costsManager on the billing account (docs/iam-permissions.md), through
-# workload identity federation bound to one protected branch; no long-lived key.
+# The pipeline's identity needs roles/billing.costsManager on the billing account, pubsub.topics.setIamPolicy on the
+# notification topic, and resourcemanager.projects.get on each project whose file has no projectNumber
+# (docs/iam-permissions.md), through workload identity federation bound to one protected branch; no long-lived key.
 
 variable "budget_files_dir" {
   description = "Directory of the budget files (gcpSpendProtection.gitops.pathTemplate, default gcp-spend-budgets)."

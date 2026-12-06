@@ -17,11 +17,19 @@ the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` holds 
 | Permission or role | Resource | Why | Source |
 |---|---|---|---|
 | `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update one budget per project (`list` finds, before a create, a budget of the project whose name an earlier run could not record); `roles/billing.costsManager` ("Manage budgets and view and export cost information") holds these without billing administration | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
-| `pubsub.topics.setIamPolicy` | The budget notification topic | Required by the Budgets API when `notificationsRule.pubsubTopic` is set | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
+| `pubsub.topics.setIamPolicy` | The budget notification topic | Required by the Budgets API when `notificationsRule.pubsubTopic` is set: "Grant the API caller the `pubsub.topics.setIamPolicy` permission on the Pub/Sub topic. If not set, the API call fails with PERMISSION_DENIED" (`NotificationsRule.pubsubTopic`, Budget API discovery document revision 20261201, read 2026-12-06) | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
 
-In `mutationMode: gitops` none of these is needed by the plugin: the adopter's IaC pipeline applies the budgets
-(`templates/terraform/budgets.tf`), with the same billing-account role on the pipeline's identity (workload identity
-federation bound to one protected branch, no key).
+## Budgets (`mutationMode: gitops`): the adopter's IaC pipeline
+
+None of the rows above is needed by the plugin: the adopter's IaC pipeline applies the budget files
+(`templates/terraform/budgets.tf`). Its identity (workload identity federation bound to one protected branch, no key)
+needs:
+
+| Permission or role | Resource | Why | Source |
+|---|---|---|---|
+| `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update the `google_billing_budget` of each file | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
+| `pubsub.topics.setIamPolicy` | The budget notification topic | The files carry `pubsubTopic`, applied as the budget's `all_updates_rule.pubsub_topic`: the same Budgets API rule as above | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
+| `resourcemanager.projects.get` (e.g. `roles/browser`) | Each project whose budget file has no `projectNumber` | `data "google_project"` resolves the project number of the budget filter: "The caller must have `resourcemanager.projects.get` permission for this project" (`projects.get`, Resource Manager v3 discovery document revision 20261115, read 2026-12-06) | [projects.get](https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/get) |
 
 ## GitOps and notifications (through gcp-core)
 
