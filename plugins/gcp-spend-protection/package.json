@@ -43,7 +43,10 @@
     }
   },
   "dependencies": {
+    "@backstage/core-plugin-api": "^1.13.0",
     "@backstage/frontend-plugin-api": "^1.0.0",
+    "@belayline/backstage-plugin-gcp-core-common": "git+https://github.com/francoisgn/backstage-gcp-core-specs.git#workspace=@belayline/backstage-plugin-gcp-core-common&commit=91b3493370ae11ecd2a92c07b43fdf50a9286318",
+    "@belayline/backstage-plugin-gcp-core-react": "git+https://github.com/francoisgn/backstage-gcp-core-specs.git#workspace=@belayline/backstage-plugin-gcp-core-react&commit=91b3493370ae11ecd2a92c07b43fdf50a9286318",
     "@belayline/backstage-plugin-gcp-spend-protection-common": "workspace:^"
   },
   "peerDependencies": {
@@ -53,6 +56,14 @@
   },
   "devDependencies": {
     "@backstage/cli": "^0.36.8",
+    "@backstage/frontend-test-utils": "^1.0.0",
+    "@backstage/test-utils": "^1.8.0",
+    "@testing-library/dom": "^10.0.0",
+    "@testing-library/jest-dom": "^6.0.0",
+    "@testing-library/react": "^16.0.0",
+    "@testing-library/user-event": "^14.0.0",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
     "eslint": "^8.57.1",
     "react": "^18.0.2",
     "react-dom": "^18.0.2",
