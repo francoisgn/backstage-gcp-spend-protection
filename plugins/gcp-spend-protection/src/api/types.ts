@@ -1,0 +1,101 @@
+/**
+ * Shapes of the `/api/gcp-spend-protection/v1` responses the self-service page uses (backend `projectsRouter.ts`).
+ * @public
+ */
+export type PacingIndicator = 'ON_TRACK' | 'AHEAD' | 'WARNING' | 'CRITICAL';
+
+/** @public */
+export type AlertLevel = 'CRITICAL' | 'WARNING' | 'INFO';
+
+/** @public */
+export interface ProjectSpend {
+  projectId: string;
+  displayName: string;
+  environment: string | null;
+  accessLevel: 'read' | 'configure' | 'admin';
+  policy: {
+    monthlyThreshold: number;
+    currency: string | null;
+    capMode: 'SOFT' | 'HARD';
+    pacingEnabled: boolean;
+    isCapped: boolean;
+  } | null;
+  monthToDateNetCost: number;
+  pacing: {
+    indicator: PacingIndicator | string;
+    alert: boolean;
+    spendRatio: number;
+    elapsedRatio: number;
+  } | null;
+  openAlerts: number;
+  alertLevel: AlertLevel | null;
+  effectiveThreshold: number | null;
+  thresholdIsDefault: boolean;
+  hardCapMarginPct: number | null;
+  dailySpend: Array<{ date: string; netCost: number }>;
+  topServices: Array<{
+    serviceId: string;
+    description: string | null;
+    netCost: number;
+  }>;
+  budgetSync: {
+    status: string;
+    lastError: string | null;
+    changeRequestUrl: string | null;
+  } | null;
+  pendingRequest: {
+    id: number;
+    requestedThreshold: number;
+    requestedCapMode: string;
+    requesterEmail: string;
+    createdAt: string;
+  } | null;
+}
+
+/** @public */
+export interface EnvironmentSettings {
+  defaultThreshold?: number;
+  minSelfServiceThreshold: number;
+  maxSelfServiceThreshold: number;
+  allowedCapModes: 'soft_only' | 'soft_or_hard' | 'hard_admin_only';
+  defaultHardCapMarginPct: number;
+  maxHardCapMarginPct: number;
+}
+
+/** @public */
+export interface SpendSettings {
+  shadowMode: boolean;
+  mutationMode: 'api' | 'gitops';
+  currency: string | null;
+  enforcementProvider: string;
+  environments: Record<string, EnvironmentSettings>;
+}
+
+/** @public */
+export interface PolicyChange {
+  monthlyThreshold: number;
+  capMode: 'SOFT' | 'HARD';
+  hardCapMarginPct?: number;
+  hardCapConfirmed?: boolean;
+  justification?: string;
+  pacingEnabled?: boolean;
+}
+
+/** @public */
+export type PolicyChangeResult =
+  | { outcome: 'applied'; budgetSync?: string }
+  | { outcome: 'exception_requested'; requestId: number; ceiling: number };
+
+/** @public */
+export interface MyRequest {
+  id: number;
+  projectId: string;
+  requestedThreshold: number;
+  requestedCapMode: string;
+  requestedMarginPct: number | null;
+  justification: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  decisionReason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
