@@ -1,0 +1,124 @@
+import {
+  capBadge,
+  filterProjects,
+  formatMoney,
+  guardrailMessage,
+  hardCapImpact,
+  percentOfThreshold,
+} from './view';
+import type { ProjectSpend } from '../api/types';
+
+const base: ProjectSpend = {
+  projectId: 'demo-project-001',
+  displayName: 'Demo A',
+  environment: 'dev',
+  accessLevel: 'configure',
+  policy: {
+    monthlyThreshold: 100,
+    currency: 'EUR',
+    capMode: 'SOFT',
+    pacingEnabled: true,
+    isCapped: false,
+  },
+  monthToDateNetCost: 50,
+  pacing: {
+    indicator: 'ON_TRACK',
+    alert: false,
+    spendRatio: 0.5,
+    elapsedRatio: 0.5,
+  },
+  openAlerts: 0,
+  alertLevel: null,
+  effectiveThreshold: 100,
+  thresholdIsDefault: false,
+  hardCapMarginPct: null,
+  dailySpend: [],
+  topServices: [],
+  budgetSync: null,
+  pendingRequest: null,
+};
+
+describe('view helpers', () => {
+  it('names the cap mode: Soft, Hard +N %, and Shadow when writes are simulated', () => {
+    expect(capBadge(base, false)).toBe('Soft');
+    const hard = {
+      ...base,
+      policy: { ...base.policy!, capMode: 'HARD' as const },
+      hardCapMarginPct: 10,
+    };
+    expect(capBadge(hard, false)).toBe('Hard +10%');
+    expect(capBadge(hard, true)).toBe('Hard +10% (shadow)');
+    expect(capBadge({ ...base, policy: null }, false)).toBe('None');
+  });
+
+  it('computes the share of the threshold, or nothing without a threshold', () => {
+    expect(percentOfThreshold(base)).toBe(50);
+    expect(
+      percentOfThreshold({ ...base, effectiveThreshold: null }),
+    ).toBeNull();
+    expect(percentOfThreshold({ ...base, effectiveThreshold: 0 })).toBeNull();
+  });
+
+  it('filters by environment, pacing indicator and alert level', () => {
+    const b = {
+      ...base,
+      projectId: 'demo-project-002',
+      environment: 'prod',
+      alertLevel: 'CRITICAL' as const,
+      pacing: { ...base.pacing!, indicator: 'CRITICAL' },
+    };
+    const all = [base, b];
+    expect(filterProjects(all, {}).map(p => p.projectId)).toEqual([
+      'demo-project-001',
+      'demo-project-002',
+    ]);
+    expect(
+      filterProjects(all, { environment: 'prod' }).map(p => p.projectId),
+    ).toEqual(['demo-project-002']);
+    expect(
+      filterProjects(all, { pacing: 'ON_TRACK' }).map(p => p.projectId),
+    ).toEqual(['demo-project-001']);
+    expect(
+      filterProjects(all, { alertLevel: 'CRITICAL' }).map(p => p.projectId),
+    ).toEqual(['demo-project-002']);
+    expect(
+      filterProjects(all, { alertLevel: 'NONE' }).map(p => p.projectId),
+    ).toEqual(['demo-project-001']);
+  });
+
+  it('formats money with the currency, or a bare number without one', () => {
+    expect(formatMoney(1234.5, 'EUR')).toMatch(/1,234\.50/);
+    expect(formatMoney(1234.5, 'EUR')).toMatch(/€|EUR/);
+    expect(formatMoney(12, null)).toBe('12.00');
+  });
+
+  it('explains each guardrail refusal of the backend', () => {
+    expect(guardrailMessage('justification_required')).toMatch(
+      /justification/i,
+    );
+    expect(guardrailMessage('below_minimum')).toMatch(/minimum/i);
+    expect(guardrailMessage('confirmation_required')).toMatch(/confirm/i);
+    expect(guardrailMessage('something_new')).toMatch(/something_new/);
+  });
+
+  it('words the hard-cap impact after the enforcement provider (decisions enforcement.native-cap-scope, cloud-run-zero)', () => {
+    const native = hardCapImpact('gcp-native-spend-cap', '€250.00');
+    expect(native).toMatch(/each eligible service/i);
+    expect(native).toMatch(/project total is not capped/i);
+    expect(hardCapImpact('reversible-workload-stop', '€250.00')).toMatch(
+      /scaled to zero/i,
+    );
+    expect(hardCapImpact('webhook', '€250.00')).toMatch(/webhook/i);
+    expect(hardCapImpact('dry-run', '€250.00')).toMatch(/nothing is stopped/i);
+    for (const p of [
+      'gcp-native-spend-cap',
+      'reversible-workload-stop',
+      'webhook',
+      'dry-run',
+      'other',
+    ]) {
+      expect(hardCapImpact(p, '€250.00')).toContain('€250.00');
+      expect(hardCapImpact(p, '€250.00')).toMatch(/billing is never unlinked/i);
+    }
+  });
+});

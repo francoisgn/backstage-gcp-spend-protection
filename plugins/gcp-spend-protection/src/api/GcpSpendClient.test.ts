@@ -4,7 +4,8 @@ function client(respond: (url: string, init?: RequestInit) => Response) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const c = new GcpSpendClient({
     discoveryApi: {
-      getBaseUrl: async (id: string) => `https://backstage.example.com/api/${id}`,
+      getBaseUrl: async (id: string) =>
+        `https://backstage.example.com/api/${id}`,
     },
     fetchApi: {
       fetch: async (url: any, init?: any) => {
@@ -24,10 +25,18 @@ const json = (status: number, body: unknown) =>
 
 describe('GcpSpendClient', () => {
   it('reads the projects, the settings and my requests under /v1', async () => {
+    const bodies: Record<string, unknown> = {
+      projects: { periodKey: '2026-11', projects: [] },
+      settings: { shadowMode: true },
+      requests: { requests: [] },
+    };
     const { c, calls } = client(url =>
-      json(200, url.endsWith('/projects') ? { periodKey: '2026-11', projects: [] } : url.endsWith('/settings') ? { shadowMode: true } : { requests: [] }),
+      json(200, bodies[url.split('/').pop()!]),
     );
-    expect(await c.listProjects()).toEqual({ periodKey: '2026-11', projects: [] });
+    expect(await c.listProjects()).toEqual({
+      periodKey: '2026-11',
+      projects: [],
+    });
     expect(await c.getSettings()).toEqual({ shadowMode: true });
     expect(await c.listMyRequests()).toEqual([]);
     expect(calls.map(x => x.url)).toEqual([
@@ -67,7 +76,10 @@ describe('GcpSpendClient', () => {
       }),
     );
     const err = await c
-      .updatePolicy('demo-project-001', { monthlyThreshold: 1, capMode: 'SOFT' })
+      .updatePolicy('demo-project-001', {
+        monthlyThreshold: 1,
+        capMode: 'SOFT',
+      })
       .catch(e => e);
     expect(err).toBeInstanceOf(GcpSpendApiError);
     expect(err).toMatchObject({
