@@ -3,6 +3,7 @@
  * `alerts.quietHoursToResolve` hours. Scheduled on its own, so BUDGET alerts from Pub/Sub also resolve when the
  * billing export scan is off (review of LOT-001, finding 2). The caller holds the advisory lock.
  */
+import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
 import { monthProgress } from '@belayline/backstage-plugin-gcp-spend-protection-common';
 import type { SpendStore } from '../store/SpendStore';
@@ -34,7 +35,7 @@ export async function runAlertResolution(deps: {
     await deps.store.finishJobRun(runId, 'succeeded', deps.now(), summary);
     return summary;
   } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
+    const error = errorSummary(e);
     deps.logger.error(`${ALERT_RESOLVE_JOB} failed: ${error}`);
     await deps.store.finishJobRun(runId, 'failed', deps.now(), { error });
     return { status: 'failed', error };

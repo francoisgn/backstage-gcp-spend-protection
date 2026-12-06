@@ -4,6 +4,8 @@
  * the export freshness. Stale alerts are resolved by their own job (`alert-resolve`), so BUDGET alerts also resolve
  * without a billing export. The caller holds the advisory lock.
  */
+import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
+import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BigQueryReader } from '@belayline/backstage-plugin-gcp-core-node';
 import {
@@ -82,7 +84,8 @@ export async function runSpendScan(
       ['hourly', hourlyRows],
     ] as const) {
       if (rows.length > MAX_RESULT_ROWS) {
-        throw new Error(
+        throw new GcpCoreError(
+          'INTERNAL',
           `the ${name} billing export query reached the row limit (${MAX_RESULT_ROWS}); nothing was cached`,
         );
       }
@@ -216,7 +219,7 @@ export async function runSpendScan(
     await store.finishJobRun(runId, 'succeeded', deps.now(), summary);
     return summary;
   } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
+    const error = errorSummary(e);
     logger.error(`${SPEND_SCAN_JOB} failed: ${error}`);
     await store.finishJobRun(runId, 'failed', deps.now(), { error });
     return { status: 'failed', error };

@@ -6,6 +6,7 @@
  * change through the guardrail engine: within policy it is saved and audited, above the ceiling it becomes the
  * project's pending exception request.
  */
+import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BasicPermission } from '@backstage/plugin-permission-common';
 import {
@@ -132,7 +133,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         'read',
       );
     } catch (e) {
-      deps.logger.warn(`gcp-core project resolver failed: ${String(e)}`);
+      deps.logger.warn(`gcp-core project resolver failed: ${errorSummary(e)}`);
       throw new ResolverUnavailable();
     }
     if (!(await deps.access.isAllowed(req, gcpSpendAdminManagePermission))) {

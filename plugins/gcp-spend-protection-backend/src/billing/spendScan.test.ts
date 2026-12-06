@@ -297,4 +297,18 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
     } as any);
     expect(summary.status).toBe('failed');
   });
+
+  it('never copies raw provider error text into the run summary', async () => {
+    const summary = await scan({
+      query: async () => {
+        throw new Error('denied for someone@example.com, token ya29.secret');
+      },
+    } as any);
+    expect(summary).toEqual({
+      status: 'failed',
+      error: 'INTERNAL: Internal error',
+    });
+    const runs = await knex('spend_job_runs').orderBy('id', 'desc').first();
+    expect(JSON.stringify(runs)).not.toContain('example.com');
+  });
 });
