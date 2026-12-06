@@ -286,6 +286,43 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
     });
   });
 
+  describe('an audit failure after a successful write (suite review class 3)', () => {
+    const failingAudit = () => {
+      const inner = createInMemoryAuditLog();
+      return Object.assign(inner, {
+        append: async () => {
+          throw new Error('audit table unavailable');
+        },
+      });
+    };
+
+    it('api: the budget counts as synced and is never created twice', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, budgets } = deps({ audit: failingAudit() });
+      const summary = await runBudgetSync(base);
+      expect(summary).toMatchObject({ synced: 1, failed: 0, auditFailures: 1 });
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('SYNCED');
+      await runBudgetSync({ ...base, now: () => at(30) });
+      expect(budgets.budgets.size).toBe(1);
+    });
+
+    it('gitops: the change request is kept and never opened twice', async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({
+        audit: failingAudit(),
+        config: config({ mutationMode: 'gitops' }),
+      });
+      await runBudgetSync(base);
+      await runBudgetSync({ ...base, now: () => at(30) });
+      expect(gitops.requests).toHaveLength(1);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('AWAITING_MERGE');
+    });
+  });
+
   describe('mutationMode: gitops', () => {
     const gitopsConfig = () => config({ mutationMode: 'gitops' });
 

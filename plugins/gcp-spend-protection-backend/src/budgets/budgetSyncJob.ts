@@ -14,7 +14,6 @@ import {
   AuditLog,
   GcpGitOpsProvider,
   replaceFileMutation,
-  shadowWrite,
   stableJson,
 } from '@belayline/backstage-plugin-gcp-core-node';
 import {
@@ -32,12 +31,13 @@ import type {
 } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
+import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import type { BudgetsClient } from './budgetsClient';
 
 export const BUDGET_SYNC_JOB = 'budget-sync';
 /** Projects handled per run; the rest wait for the next run. */
 export const BUDGET_SYNC_BATCH = 50;
-const ACTOR = 'gcp-spend-protection';
+const ACTOR = `system:${BUDGET_SYNC_JOB}`;
 
 export interface BudgetSyncDeps {
   store: Pick<
@@ -59,6 +59,8 @@ export interface BudgetSyncDeps {
   now: () => Date;
 }
 
+type RunDeps = BudgetSyncDeps & { auditFailures: { n: number } };
+
 export type BudgetSyncSummary =
   | {
       status: 'succeeded' | 'failed';
@@ -67,6 +69,8 @@ export type BudgetSyncSummary =
       waiting: number;
       failed: number;
       failedProjects: string[];
+      /** Writes that succeeded but whose audit row could not be written (logged; never retried as a write). */
+      auditFailures: number;
     }
   | { status: 'failed'; error: string };
 
@@ -82,11 +86,12 @@ export async function runBudgetSync(
       { includeShadow: !shadow },
     );
     const counts = { synced: 0, shadow: 0, waiting: 0, failed: 0 };
+    const run: RunDeps = { ...deps, auditFailures: { n: 0 } };
     const failedProjects: string[] = [];
     for (const row of due) {
       let outcome: BudgetSyncOutcome;
       try {
-        outcome = await syncOne(deps, row, shadow);
+        outcome = await syncOne(run, row, shadow);
       } catch (e) {
         outcome = { status: 'FAILED', error: errorSummary(e) };
       }
@@ -108,7 +113,12 @@ export async function runBudgetSync(
     }
     const status: 'succeeded' | 'failed' =
       counts.failed > 0 ? 'failed' : 'succeeded';
-    const summary = { status, ...counts, failedProjects };
+    const summary = {
+      status,
+      ...counts,
+      failedProjects,
+      auditFailures: run.auditFailures.n,
+    };
     await deps.store.finishJobRun(runId, status, deps.now(), summary);
     return summary;
   } catch (e) {
@@ -120,7 +130,7 @@ export async function runBudgetSync(
 }
 
 async function syncOne(
-  deps: BudgetSyncDeps,
+  deps: RunDeps,
   row: BudgetSyncState,
   shadow: boolean,
 ): Promise<BudgetSyncOutcome> {
@@ -147,7 +157,7 @@ async function syncOne(
 }
 
 async function syncApi(
-  deps: BudgetSyncDeps,
+  deps: RunDeps,
   policy: ProjectPolicy,
   target: BudgetTarget,
   projectBillingAccount: string | undefined,
@@ -168,7 +178,10 @@ async function syncApi(
     currency: target.currency,
     budget: policy.budgetResourceName,
   };
-  const result = await shadowWrite({
+  const result = await shadowWriteKeepingWrites({
+    onAuditFailure: () => {
+      deps.auditFailures.n++;
+    },
     shadowMode: shadow,
     logger: deps.logger,
     action: 'budget.sync',
@@ -221,7 +234,7 @@ async function syncApi(
 }
 
 async function syncGitOps(
-  deps: BudgetSyncDeps,
+  deps: RunDeps,
   row: BudgetSyncState,
   policy: ProjectPolicy,
   target: BudgetTarget,
@@ -254,7 +267,10 @@ async function syncGitOps(
     }
     const path = budgetPath(pathTemplate, target.projectId);
     const content = stableJson(buildBudgetFile(target));
-    const result = await shadowWrite({
+    const result = await shadowWriteKeepingWrites({
+      onAuditFailure: () => {
+        deps.auditFailures.n++;
+      },
       shadowMode: shadow,
       logger: deps.logger,
       action: 'budget.sync',
