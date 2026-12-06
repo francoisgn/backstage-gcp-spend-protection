@@ -109,4 +109,53 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       { n: '0' },
     ]);
   });
+
+  const startObserved = (config: object) => {
+    const logger = mockServices.logger.mock();
+    const rootLogger = mockServices.rootLogger.mock({
+      child: jest.fn(() => logger) as any,
+    });
+    const scheduler = mockServices.scheduler.mock();
+    return startTestBackend({
+      features: [
+        gcpSpendProtectionPlugin,
+        mockServices.database.factory({ knex }),
+        mockServices.rootConfig.factory({ data: config }),
+        catalogServiceMock.factory({ entities: [user()] }),
+        rootLogger.factory,
+        scheduler.factory,
+      ],
+    }).then(backend => ({ backend, logger, scheduler }));
+  };
+
+  it('starts with an invalid key, logs it by path and keeps the default', async () => {
+    const { logger, backend } = await startObserved({
+      gcpSpendProtection: { pacing: { multiplier: 'not-a-number' } },
+    });
+    await backend.stop();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('gcpSpendProtection.pacing.multiplier'),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(
+      'not-a-number',
+    );
+  });
+
+  it('schedules alert resolution without the billing export, and the scan only with it', async () => {
+    const ids = (s: { scheduleTask: jest.Mock }) =>
+      s.scheduleTask.mock.calls.map(([task]) => task.id).sort();
+    const off = await startObserved({ gcpSpendProtection: {} });
+    await off.backend.stop();
+    expect(ids(off.scheduler as any)).toEqual(['alert-resolve']);
+    const on = await startObserved({
+      gcpSpendProtection: {
+        billingExport: {
+          enabled: true,
+          bigqueryTable: 'billing-project.billing_ds.export_v1',
+        },
+      },
+    });
+    await on.backend.stop();
+    expect(ids(on.scheduler as any)).toEqual(['alert-resolve', 'spend-scan']);
+  });
 });

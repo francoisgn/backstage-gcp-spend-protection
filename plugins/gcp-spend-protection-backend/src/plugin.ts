@@ -8,7 +8,6 @@ import {
   createDatabaseAuditLog,
   createUserIdentityResolver,
   gcpCoreServiceRef,
-  withAdvisoryLock,
 } from '@belayline/backstage-plugin-gcp-core-node';
 import {
   DEFAULT_PACING_CONFIG,
@@ -19,7 +18,9 @@ import {
 } from '@belayline/backstage-plugin-gcp-spend-protection-common';
 import Router from 'express-promise-router';
 import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
+import { ALERT_RESOLVE_JOB, runAlertResolution } from './alerts/resolveJob';
 import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
+import { createLockedTask } from './jobs/lockedTask';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
 import { createPushRouter } from './pubsub/pushRouter';
 import { applyMigrations, AUDIT_TABLE } from './store/migrations';
@@ -141,32 +142,47 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           }
         }
 
+        if (config) {
+          // Alerts resolve on their own schedule, with or without the billing export (Pub/Sub BUDGET alerts).
+          await deps.scheduler.scheduleTask({
+            id: ALERT_RESOLVE_JOB,
+            frequency: { minutes: 30 },
+            timeout: { minutes: 5 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${ALERT_RESOLVE_JOB}`,
+              logger,
+              run: () =>
+                runAlertResolution({
+                  store,
+                  quietHours: config.alerts.quietHoursToResolve,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+        }
+
         if (config?.billingExport.enabled) {
           await deps.scheduler.scheduleTask({
             id: SPEND_SCAN_JOB,
             frequency: { cron: config.billingExport.scanScheduleCron },
             timeout: { minutes: 30 },
-            fn: async () => {
-              const outcome = await withAdvisoryLock(
-                knex,
-                `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_SCAN_JOB}`,
-                () =>
-                  runSpendScan({
-                    store,
-                    bigQuery: deps.gcpCore.clients.bigQuery,
-                    config,
-                    logger,
-                    now: () => new Date(),
-                  }),
-              );
-              if (!outcome.acquired) {
-                logger.info(
-                  `${SPEND_SCAN_JOB} skipped: another instance holds the lock`,
-                );
-              } else {
-                logger.info(`${SPEND_SCAN_JOB}: ${outcome.result.status}`);
-              }
-            },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_SCAN_JOB}`,
+              logger,
+              run: () =>
+                runSpendScan({
+                  store,
+                  bigQuery: deps.gcpCore.clients.bigQuery,
+                  config,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
           });
         }
 
