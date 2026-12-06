@@ -33,6 +33,8 @@ gcp-project-id  plugins/*.test.ts  demo-project-003  # synthetic test fixture pr
 gcp-project-id  plugins/*.test.ts  demo-project-404  # synthetic id of a project that does not exist (404 test)
 gcp-project-id  plugins/*.test.ts  demo-project-004  # synthetic test fixture project id
 gcp-project-id  plugins/*.test.ts  demo-project-005  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-006  # synthetic test fixture project id
+gcp-project-id  plugins/*/plugin.test.ts  demo-search-dev  # project of gcp-core's simulated inventory (the wiring test needs its billing account)
 gcp-project-id  plugins/*.test.ts  demo-race-001  # synthetic project id of a concurrency test
 gcp-project-id  plugins/*.test.ts  demo-race-002  # synthetic project id of a concurrency test
 gcp-project-id  plugins/*.test.ts  demo-push-001  # synthetic project id of a Pub/Sub transaction test

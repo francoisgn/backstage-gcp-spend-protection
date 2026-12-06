@@ -98,7 +98,7 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
 
   it('records a budget resource only over the value the caller read (compare-and-set)', async () => {
     await store.upsertPolicy({
-      projectId: 'demo-project-cas',
+      projectId: 'demo-project-004',
       environment: 'env-a',
       monthlyThreshold: 1000,
       currency: 'EUR',
@@ -113,25 +113,25 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
     });
     const a = 'billingAccounts/<billing-account-id>/budgets/b-a';
     const b = 'billingAccounts/<billing-account-id>/budgets/b-b';
-    expect(await store.setBudgetResource('demo-project-cas', a, null)).toBe(
+    expect(await store.setBudgetResource('demo-project-004', a, null)).toBe(
       true,
     );
     // A writer that read "no budget" before the first one recorded it changes nothing.
-    expect(await store.setBudgetResource('demo-project-cas', b, null)).toBe(
+    expect(await store.setBudgetResource('demo-project-004', b, null)).toBe(
       false,
     );
     expect(
-      (await store.getPolicy('demo-project-cas'))?.budgetResourceName,
+      (await store.getPolicy('demo-project-004'))?.budgetResourceName,
     ).toBe(a);
-    expect(await store.setBudgetResource('demo-project-cas', b, 'x')).toBe(
+    expect(await store.setBudgetResource('demo-project-004', b, 'x')).toBe(
       false,
     );
-    expect(await store.setBudgetResource('demo-project-cas', b, a)).toBe(true);
+    expect(await store.setBudgetResource('demo-project-004', b, a)).toBe(true);
     expect((await store.findPolicyByBudgetId('b-b'))?.projectId).toBe(
-      'demo-project-cas',
+      'demo-project-004',
     );
     // Without an expected value the write is unconditional (kept for callers that own the row).
-    expect(await store.setBudgetResource('demo-project-cas', a)).toBe(true);
+    expect(await store.setBudgetResource('demo-project-004', a)).toBe(true);
     expect(await store.setBudgetResource('nope', a)).toBe(false);
   });
 

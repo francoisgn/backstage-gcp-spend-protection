@@ -268,11 +268,11 @@ describe('budgetIsOwnedBy (a budget the plugin may write for a project)', () => 
       `billingAccounts/${ACCOUNT}0/budgets/b-1`,
       ['projects/demo-project-001'],
     ],
-    ['another project', mine, ['projects/other-project-9']],
+    ['another project', mine, ['projects/demo-project-003']],
     [
       'this project and another one',
       mine,
-      ['projects/demo-project-001', 'projects/other-project-9'],
+      ['projects/demo-project-001', 'projects/demo-project-003'],
     ],
     ['no project (the whole account)', mine, []],
     [
@@ -312,7 +312,7 @@ describe('budgetIsOwnedBy (a budget the plugin may write for a project)', () => 
       budgetIsOwnedBy(
         budget(mine, [
           `projects/${PROJECT_NUMBER}`,
-          'projects/other-project-9',
+          'projects/demo-project-003',
         ]),
         noNumber,
         { scopeListed: true },

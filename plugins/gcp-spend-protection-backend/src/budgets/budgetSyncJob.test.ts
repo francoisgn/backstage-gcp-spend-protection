@@ -337,12 +337,12 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         [
           'another scope on the billing account',
           `billingAccounts/${ACCOUNT}/budgets/zzz`,
-          ['projects/other-project-9'],
+          ['projects/demo-project-003'],
         ],
         [
           'a scope wider than the project',
           `billingAccounts/${ACCOUNT}/budgets/zzz`,
-          ['projects/demo-project-001', 'projects/other-project-9'],
+          ['projects/demo-project-001', 'projects/demo-project-003'],
         ],
         [
           'another billing account',
@@ -379,7 +379,7 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         const name = `billingAccounts/${ACCOUNT}/budgets/shared`;
         foreign(budgets, name, [
           'projects/demo-project-001',
-          'projects/other-project-9',
+          'projects/demo-project-003',
         ]);
         await runBudgetSync(base);
         expect(budgets.calls.filter(c => c === `patch ${name}`)).toEqual([]);
