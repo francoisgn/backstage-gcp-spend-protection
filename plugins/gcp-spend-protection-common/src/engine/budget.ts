@@ -86,6 +86,9 @@ export function toMoney(amount: number, currencyCode: string): Money {
   };
 }
 
+/** Project id syntax (Resource Manager: 6 to 30 lowercase letters, digits, hyphens, starting with a letter). */
+const PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+
 const DISPLAY_NAME_MAX = 60;
 const DISPLAY_NAME_PREFIX = 'gcp-spend-protection ';
 
@@ -167,9 +170,6 @@ export function budgetNeedsUpdate(
       (desired.notificationsRule?.pubsubTopic ?? null)
   );
 }
-
-/** Project id syntax (Resource Manager: 6 to 30 lowercase letters, digits, hyphens, starting with a letter). */
-const PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 
 /**
  * The budget file of `mutationMode: gitops`: one JSON file per project, read by the adopter's IaC (for example the

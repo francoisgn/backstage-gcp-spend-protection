@@ -8,7 +8,7 @@
  *   `updateMask` (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/patch);
  * - get: `GET https://billingbudgets.googleapis.com/v1/{name=billingAccounts/*\/budgets/*}`;
  * - list: `GET https://billingbudgets.googleapis.com/v1/{parent=billingAccounts/*}/budgets` with `scope`
- *   ("Only project scope (in the format of "projects/project-id" or "projects/123") is supported"), `pageSize` ("The
+ *   (only a project scope, `projects/<id or number>`, is supported), `pageSize` ("The
  *   default and maximum value are 100") and `pageToken`; the response holds `budgets[]` and `nextPageToken`
  *   (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/list; discovery
  *   document `https://billingbudgets.googleapis.com/$discovery/rest?version=v1`, revision 20261201, read 2026-12-06).

@@ -462,7 +462,7 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
 
   it('topServices: the 3 most expensive services of the latest snapshot, most expensive first', async () => {
     const row = (serviceId: string, netCost: number, usageDate: string) => ({
-      projectId: 'demo-project-007',
+      projectId: 'demo-project-005',
       usageDate,
       serviceId,
       skuId: '*',
@@ -477,8 +477,8 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
       row('s3', 30, '2026-11-10'),
       row('s4', 20, '2026-11-10'),
     ]);
-    const top = await store.topServices(['demo-project-007']);
-    expect(top['demo-project-007'].map(s => [s.serviceId, s.netCost])).toEqual([
+    const top = await store.topServices(['demo-project-005']);
+    expect(top['demo-project-005'].map(s => [s.serviceId, s.netCost])).toEqual([
       ['s2', 40],
       ['s3', 30],
       ['s4', 20],

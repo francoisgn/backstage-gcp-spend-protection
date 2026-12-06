@@ -181,7 +181,7 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
     it('records a mail sent apart from the whole notification, and a changed request is mailed again', async () => {
       const spend = createSpendStore(knex);
       const input = {
-        projectId: 'demo-project-009',
+        projectId: 'demo-project-005',
         requesterEmail: 'owner@example.com',
         requestedThreshold: 900,
         requestedCapMode: 'SOFT' as const,
