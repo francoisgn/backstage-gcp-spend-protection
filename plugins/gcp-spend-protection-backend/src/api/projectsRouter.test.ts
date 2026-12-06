@@ -89,8 +89,18 @@ function setup(
     ],
   };
   const alerts: Array<Partial<StoredAlert>> = [
-    { id: 1, projectId: 'demo-project-001', status: 'OPEN' },
-    { id: 2, projectId: 'demo-project-001', status: 'ACKNOWLEDGED' },
+    {
+      id: 1,
+      projectId: 'demo-project-001',
+      status: 'OPEN',
+      severity: 'WARNING',
+    },
+    {
+      id: 2,
+      projectId: 'demo-project-001',
+      status: 'ACKNOWLEDGED',
+      severity: 'CRITICAL',
+    },
   ];
   const audit = createInMemoryAuditLog({ now: () => now });
   const saved: ProjectPolicy[] = [];
@@ -201,6 +211,93 @@ function setup(
       async knownProjectIds() {
         return ['demo-project-001', 'demo-project-003', 'demo-project-orphan'];
       },
+      async topServices(
+        ids: string[],
+      ): Promise<
+        Record<
+          string,
+          Array<{
+            serviceId: string;
+            description: string | null;
+            netCost: number;
+          }>
+        >
+      > {
+        return ids.includes('demo-project-001')
+          ? {
+              'demo-project-001': [
+                { serviceId: 'S1', description: 'Service one', netCost: 500 },
+              ],
+            }
+          : {};
+      },
+      async listThresholdRequests(filter: any = {}) {
+        const all = [
+          {
+            id: 9,
+            projectId: 'demo-project-001',
+            requesterEmail: 'dev@example.com',
+            requestedThreshold: 9000,
+            requestedCapMode: 'SOFT' as const,
+            requestedMarginPct: null,
+            justification: 'launch month',
+            status: 'PENDING' as const,
+            decidedBy: null,
+            decisionReason: null,
+            createdAt: now,
+            decidedAt: null,
+          },
+          {
+            id: 4,
+            projectId: 'demo-project-003',
+            requesterEmail: 'other@example.com',
+            requestedThreshold: 70,
+            requestedCapMode: 'SOFT' as const,
+            requestedMarginPct: null,
+            justification: 'x',
+            status: 'REJECTED' as const,
+            decidedBy: 'finops@example.com',
+            decisionReason: 'no',
+            createdAt: now,
+            decidedAt: now,
+          },
+        ];
+        return all.filter(
+          r =>
+            (!filter.projectIds || filter.projectIds.includes(r.projectId)) &&
+            (!filter.status || filter.status.includes(r.status)) &&
+            (!filter.requesterEmail ||
+              filter.requesterEmail === r.requesterEmail),
+        );
+      },
+    },
+    outbox: {
+      async budgetSyncStates(ids: string[]) {
+        return ids.includes('demo-project-001')
+          ? [
+              {
+                projectId: 'demo-project-001',
+                status: 'AWAITING_MERGE' as const,
+                requestedAt: now,
+                attempts: 0,
+                lastError: null,
+                changeRequest: {
+                  repository: 'platform/budgets',
+                  id: '3',
+                  url: 'https://git.example.com/platform/budgets/-/merge_requests/3',
+                  branch: 'b',
+                },
+                syncedAt: null,
+                updatedAt: now,
+              },
+            ]
+          : [];
+      },
+    },
+    settings: {
+      shadowMode: true,
+      mutationMode: 'gitops',
+      enforcementProvider: 'dry-run',
     },
   };
   void DEFAULT_GROWTH_CONFIG;
@@ -233,6 +330,25 @@ describe('GET /v1/projects', () => {
       openAlerts: 2,
       policy: { monthlyThreshold: 1000, capMode: 'SOFT', currency: 'EUR' },
     });
+    expect(a.dailySpend).toHaveLength(30);
+    expect(a.dailySpend[0]).toEqual({ date: '2026-10-17', netCost: 0 });
+    expect(a.dailySpend.find((d: any) => d.date === '2026-11-01')).toEqual({
+      date: '2026-11-01',
+      netCost: 300,
+    });
+    expect(a.dailySpend[29].date).toBe('2026-11-15');
+    expect(a.topServices).toEqual([
+      { serviceId: 'S1', description: 'Service one', netCost: 500 },
+    ]);
+    expect(a.alertLevel).toBe('CRITICAL');
+    expect(a.thresholdIsDefault).toBe(false);
+    expect(a.budgetSync).toEqual({
+      status: 'AWAITING_MERGE',
+      lastError: null,
+      changeRequestUrl:
+        'https://git.example.com/platform/budgets/-/merge_requests/3',
+    });
+    expect(a.pendingRequest).toMatchObject({ id: 9, requestedThreshold: 9000 });
     // 75 % of the threshold spent at 50 % of the month: ahead of the straight line.
     expect(a.pacing.indicator).not.toBe('ON_TRACK');
     const b = res.body.projects[1];
@@ -242,6 +358,22 @@ describe('GET /v1/projects', () => {
       openAlerts: 0,
       policy: null,
       pacing: null,
+      alertLevel: null,
+      topServices: [],
+      budgetSync: null,
+      pendingRequest: null,
+      effectiveThreshold: null,
+    });
+  });
+
+  it('shows the environment default for a project without a policy, marked as default', async () => {
+    const { app } = setup({ groups: ['team-d@example.com'] });
+    const res = await request(app).get('/v1/projects');
+    expect(res.body.projects[0]).toMatchObject({
+      projectId: 'demo-project-004',
+      policy: null,
+      effectiveThreshold: 500,
+      thresholdIsDefault: true,
     });
   });
 
@@ -478,5 +610,55 @@ describe('PUT /v1/projects/:projectId/policy', () => {
     expect((await put(app, 'demo-project-002', body)).status).toBe(403);
     expect((await put(app, 'demo-project-003', body)).status).toBe(404);
     expect(saved).toHaveLength(0);
+  });
+});
+
+describe('GET /v1/settings', () => {
+  it('gives the UI what it needs to guide a change: shadow mode, currency, environment ceilings', async () => {
+    const { app } = setup();
+    const res = await request(app).get('/v1/settings');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      shadowMode: true,
+      mutationMode: 'gitops',
+      currency: 'EUR',
+      enforcementProvider: 'dry-run',
+      environments: {
+        'env-a': {
+          defaultThreshold: 500,
+          minSelfServiceThreshold: 100,
+          maxSelfServiceThreshold: 5000,
+          allowedCapModes: 'soft_or_hard',
+          defaultHardCapMarginPct: 10,
+          maxHardCapMarginPct: 25,
+        },
+      },
+    });
+  });
+
+  it('refuses a caller without the read permission', async () => {
+    const { app } = setup({ allowed: [] });
+    expect((await request(app).get('/v1/settings')).status).toBe(403);
+  });
+});
+
+describe('GET /v1/requests', () => {
+  it("lists only the caller's own exception requests, newest first", async () => {
+    const { app } = setup();
+    const res = await request(app).get('/v1/requests');
+    expect(res.status).toBe(200);
+    expect(res.body.requests).toEqual([
+      expect.objectContaining({
+        id: 9,
+        projectId: 'demo-project-001',
+        status: 'PENDING',
+        requestedThreshold: 9000,
+      }),
+    ]);
+  });
+
+  it('refuses a caller without the read permission', async () => {
+    const { app } = setup({ allowed: [] });
+    expect((await request(app).get('/v1/requests')).status).toBe(403);
   });
 });

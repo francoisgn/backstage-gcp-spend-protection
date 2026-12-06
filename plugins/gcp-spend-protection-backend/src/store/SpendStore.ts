@@ -94,6 +94,7 @@ export interface SpendStore {
   listThresholdRequests(filter?: {
     projectIds?: string[];
     status?: ThresholdRequest['status'][];
+    requesterEmail?: string;
   }): Promise<ThresholdRequest[]>;
   /** Every project with a policy or cached daily costs, sorted, once each (the admin's "all projects"). */
   knownProjectIds(): Promise<string[]>;
@@ -372,6 +373,9 @@ export function createSpendStore(knex: Knex): SpendStore {
       const q = knex('spend_threshold_requests').select('*').orderBy('id');
       if (filter.projectIds) q.whereIn('project_id', filter.projectIds);
       if (filter.status) q.whereIn('status', filter.status);
+      if (filter.requesterEmail) {
+        q.where('requester_email', filter.requesterEmail);
+      }
       return (await q).map(r => ({
         id: Number(r.id),
         projectId: r.project_id,

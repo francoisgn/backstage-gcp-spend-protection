@@ -29,6 +29,7 @@ import {
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';
+import type { OutboxStore } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import type { TransactionalWrites } from '../store/transactionalWrites';
 
@@ -59,7 +60,16 @@ export interface ProjectsRouterDeps {
     | 'listAlerts'
     | 'knownProjectIds'
     | 'getPolicy'
+    | 'topServices'
+    | 'listThresholdRequests'
   >;
+  outbox: Pick<OutboxStore, 'budgetSyncStates'>;
+  /** What the UI shows and guides with: the effective shadow mode, how budgets change, the enforcement provider. */
+  settings: {
+    shadowMode: boolean;
+    mutationMode: 'api' | 'gitops';
+    enforcementProvider: string;
+  };
   /** Every state change and its audit row, in one database transaction. */
   writes: TransactionalWrites;
   /** `gcpSpendProtection.environments`: ceilings and allowed cap modes per environment. */
@@ -95,7 +105,34 @@ export interface ProjectSummary {
     elapsedRatio: number;
   } | null;
   openAlerts: number;
+  /** Highest severity among open and acknowledged alerts. */
+  alertLevel: 'CRITICAL' | 'WARNING' | 'INFO' | null;
+  /** The policy's threshold, else the environment default; null when neither exists. */
+  effectiveThreshold: number | null;
+  thresholdIsDefault: boolean;
+  hardCapMarginPct: number | null;
+  /** The last 30 complete days (UTC), zero-filled, oldest first. */
+  dailySpend: Array<{ date: string; netCost: number }>;
+  topServices: Array<{
+    serviceId: string;
+    description: string | null;
+    netCost: number;
+  }>;
+  budgetSync: {
+    status: string;
+    lastError: string | null;
+    changeRequestUrl: string | null;
+  } | null;
+  pendingRequest: {
+    id: number;
+    requestedThreshold: number;
+    requestedCapMode: string;
+    requesterEmail: string;
+    createdAt: string;
+  } | null;
 }
+
+const SEVERITY_RANK = { INFO: 1, WARNING: 2, CRITICAL: 3 } as const;
 
 const DAY = 86_400_000;
 
@@ -175,15 +212,61 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           status: ['OPEN', 'ACKNOWLEDGED'],
         })
       : [];
+    const todayMs = Math.floor(now.getTime() / DAY) * DAY;
+    const sparkFrom = new Date(todayMs - 30 * DAY).toISOString().slice(0, 10);
+    const top = ids.length ? await deps.store.topServices(ids) : {};
+    const syncs = new Map(
+      (ids.length ? await deps.outbox.budgetSyncStates(ids) : []).map(b => [
+        b.projectId,
+        b,
+      ]),
+    );
+    const pending = new Map(
+      (ids.length
+        ? await deps.store.listThresholdRequests({
+            projectIds: ids,
+            status: ['PENDING'],
+          })
+        : []
+      ).map(r => [r.projectId, r]),
+    );
     const summaries: ProjectSummary[] = [];
     for (const p of [...list].sort((a, b) =>
       a.projectId.localeCompare(b.projectId),
     )) {
       const policy = policies.get(p.projectId);
-      const mtd = (await deps.store.dailyCosts(p.projectId, from, to)).reduce(
-        (s, d) => s + d.netCost,
-        0,
+      const costs = await deps.store.dailyCosts(
+        p.projectId,
+        sparkFrom < from ? sparkFrom : from,
+        to,
       );
+      const mtd = costs
+        .filter(d => d.usageDate >= from && d.usageDate <= to)
+        .reduce((s, d) => s + d.netCost, 0);
+      const byDate = new Map<string, number>();
+      for (const d of costs) {
+        byDate.set(d.usageDate, (byDate.get(d.usageDate) ?? 0) + d.netCost);
+      }
+      const dailySpend = Array.from({ length: 30 }, (_, i) => {
+        const date = new Date(todayMs - (30 - i) * DAY)
+          .toISOString()
+          .slice(0, 10);
+        return { date, netCost: byDate.get(date) ?? 0 };
+      });
+      const projectAlerts = open.filter(a => a.projectId === p.projectId);
+      let alertLevel: ProjectSummary['alertLevel'] = null;
+      for (const a of projectAlerts) {
+        const sev = a.severity as keyof typeof SEVERITY_RANK;
+        if (!alertLevel || SEVERITY_RANK[sev] > SEVERITY_RANK[alertLevel]) {
+          alertLevel = sev;
+        }
+      }
+      const environmentName = p.environment ?? policy?.environment ?? null;
+      const envDefault = environmentName
+        ? deps.environments[environmentName]?.defaultThreshold
+        : undefined;
+      const sync = syncs.get(p.projectId);
+      const req = pending.get(p.projectId);
       let pacing: ProjectSummary['pacing'] = null;
       if (policy) {
         const r = evaluatePacing({
@@ -208,7 +291,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       summaries.push({
         projectId: p.projectId,
         displayName: p.displayName,
-        environment: p.environment ?? policy?.environment ?? null,
+        environment: environmentName,
         accessLevel: p.accessLevel,
         policy: policy
           ? {
@@ -221,7 +304,29 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           : null,
         monthToDateNetCost: mtd,
         pacing,
-        openAlerts: open.filter(a => a.projectId === p.projectId).length,
+        openAlerts: projectAlerts.length,
+        alertLevel,
+        effectiveThreshold: policy?.monthlyThreshold ?? envDefault ?? null,
+        thresholdIsDefault: !policy && envDefault !== undefined,
+        hardCapMarginPct: policy?.hardCapMarginPct ?? null,
+        dailySpend,
+        topServices: top[p.projectId] ?? [],
+        budgetSync: sync
+          ? {
+              status: sync.status,
+              lastError: sync.lastError,
+              changeRequestUrl: sync.changeRequest?.url ?? null,
+            }
+          : null,
+        pendingRequest: req
+          ? {
+              id: req.id,
+              requestedThreshold: req.requestedThreshold,
+              requestedCapMode: req.requestedCapMode,
+              requesterEmail: req.requesterEmail,
+              createdAt: req.createdAt.toISOString(),
+            }
+          : null,
       });
     }
     return { periodKey: progress.periodKey, summaries };
@@ -263,6 +368,41 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         await scopedProjects(req),
       );
       res.json({ periodKey, projects: summaries });
+    }),
+  );
+
+  router.get('/v1/settings', (req, res) =>
+    guarded(req, res, async () => {
+      res.json({
+        ...deps.settings,
+        currency: deps.currency ?? null,
+        environments: deps.environments,
+      });
+    }),
+  );
+
+  router.get('/v1/requests', (req, res) =>
+    guarded(req, res, async () => {
+      const who = await deps.access.identify(req);
+      const mine = await deps.store.listThresholdRequests({
+        requesterEmail: who.email,
+      });
+      res.json({
+        requests: mine
+          .sort((a, b) => b.id - a.id)
+          .map(r => ({
+            id: r.id,
+            projectId: r.projectId,
+            requestedThreshold: r.requestedThreshold,
+            requestedCapMode: r.requestedCapMode,
+            requestedMarginPct: r.requestedMarginPct,
+            justification: r.justification,
+            status: r.status,
+            decisionReason: r.decisionReason,
+            createdAt: r.createdAt.toISOString(),
+            decidedAt: r.decidedAt?.toISOString() ?? null,
+          })),
+      });
     }),
   );
 

@@ -135,6 +135,14 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             access,
             projects: deps.gcpCore.projects,
             store,
+            outbox,
+            settings: {
+              shadowMode:
+                config?.mode !== 'active' || deps.gcpCore.settings.shadowMode,
+              mutationMode: config?.mutationMode ?? 'api',
+              enforcementProvider:
+                config?.enforcement.defaultProvider ?? 'dry-run',
+            },
             environments: config?.environments ?? {},
             writes: createTransactionalWrites(knex),
           }),

@@ -309,6 +309,12 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
     expect(
       await store.listThresholdRequests({ projectIds: ['demo-project-404'] }),
     ).toHaveLength(1);
+    expect(
+      await store.listThresholdRequests({
+        projectIds: ['demo-project-404'],
+        requesterEmail: 'someone-else@example.com',
+      }),
+    ).toEqual([]);
   });
 
   /** Waits until a statement of another connection waits for a lock (deterministic interleaving). */
