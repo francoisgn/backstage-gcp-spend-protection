@@ -20,6 +20,13 @@ const NET_COST =
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
+/**
+ * Rows a scan query may return. Each query asks the reader for one row more (`maxRows`), so a result at the limit is
+ * detected and the run fails instead of silently losing rows (review of LOT-001, finding 4; paging is not needed below
+ * this size). gcp-core's reader also fails above `maxRows`.
+ */
+export const MAX_RESULT_ROWS = 100_000;
+
 export interface CostQueries {
   daily: BigQueryQuery;
   hourly: BigQueryQuery;
@@ -32,6 +39,8 @@ export function buildCostQueries(options: {
   baselineDays: number;
   location?: string;
   projectId?: string;
+  /** `billingExport.maxBytesBilled`: a query above it fails without charge (`maximumBytesBilled`). */
+  maxBytesBilled?: number;
 }): CostQueries {
   const table = quoteTable(options.table);
   const nowMs = options.now.getTime();
@@ -45,7 +54,16 @@ export function buildCostQueries(options: {
     Math.min(monthStart, today - (options.baselineDays + 1) * DAY),
   );
   const hourlyFrom = new Date(Math.floor(nowMs / HOUR) * HOUR - 72 * HOUR);
-  const common = { location: options.location, projectId: options.projectId };
+  const common = {
+    location: options.location,
+    projectId: options.projectId,
+    maxRows: MAX_RESULT_ROWS + 1,
+    // Decimal string, as QueryRequest.maximumBytesBilled expects
+    // (https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/query).
+    ...(options.maxBytesBilled !== undefined
+      ? { maximumBytesBilled: String(options.maxBytesBilled) }
+      : {}),
+  };
   return {
     daily: {
       ...common,

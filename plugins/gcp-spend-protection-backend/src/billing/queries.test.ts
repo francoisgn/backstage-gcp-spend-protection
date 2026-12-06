@@ -1,4 +1,4 @@
-import { buildCostQueries, quoteTable } from './queries';
+import { buildCostQueries, MAX_RESULT_ROWS, quoteTable } from './queries';
 
 describe('quoteTable', () => {
   it('quotes a validated <project>.<dataset>.<table> in backticks', () => {
@@ -64,5 +64,26 @@ describe('buildCostQueries', () => {
     expect(q.freshness.params).toEqual({
       from: new Date('2026-11-17T10:00:00Z'),
     });
+  });
+});
+
+describe('buildCostQueries safety caps', () => {
+  const q = buildCostQueries({
+    table: 'billing-project.billing_ds.export_v1',
+    now: new Date('2026-11-20T10:30:00Z'),
+    baselineDays: 28,
+    maxBytesBilled: 1073741824,
+  });
+
+  it('passes billingExport.maxBytesBilled to every query as maximumBytesBilled (decimal string)', () => {
+    for (const query of Object.values(q)) {
+      expect(query.maximumBytesBilled).toBe('1073741824');
+    }
+  });
+
+  it('asks for one row more than the limit, so a full result is detected instead of truncated', () => {
+    for (const query of Object.values(q)) {
+      expect(query.maxRows).toBe(MAX_RESULT_ROWS + 1);
+    }
   });
 });

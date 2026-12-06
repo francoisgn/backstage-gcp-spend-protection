@@ -1,7 +1,8 @@
 /**
  * `spend-scan` job (spec §5.1–§5.2, ADR 0002): reads the billing export, caches daily and hourly slices, runs the
- * pacing and growth engines, applies their signals through the alert state machine, resolves stale alerts, purges
- * old slices and records the export freshness. The caller holds the advisory lock.
+ * pacing and growth engines, applies their signals through the alert state machine, purges old slices and records
+ * the export freshness. Stale alerts are resolved by their own job (`alert-resolve`), so BUDGET alerts also resolve
+ * without a billing export. The caller holds the advisory lock.
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BigQueryReader } from '@belayline/backstage-plugin-gcp-core-node';
@@ -13,7 +14,7 @@ import {
   SpendProtectionConfig,
 } from '@belayline/backstage-plugin-gcp-spend-protection-common';
 import type { SpendStore } from '../store/SpendStore';
-import { buildCostQueries } from './queries';
+import { buildCostQueries, MAX_RESULT_ROWS } from './queries';
 
 export const SPEND_SCAN_JOB = 'spend-scan';
 export const FRESHNESS_STATE_KEY = 'billingExport.freshness';
@@ -36,7 +37,6 @@ export type SpendScanSummary =
       status: 'succeeded';
       projects: number;
       signals: number;
-      resolved: number;
       exportTime: string | null;
     };
 
@@ -70,12 +70,23 @@ export async function runSpendScan(
       now,
       baselineDays: config.growthDetection.baselineDays,
       location: config.billingExport.location,
+      maxBytesBilled: config.billingExport.maxBytesBilled,
     });
     const [dailyRows, hourlyRows, freshRows] = await Promise.all([
       deps.bigQuery.query<Record<string, unknown>>(q.daily),
       deps.bigQuery.query<Record<string, unknown>>(q.hourly),
       deps.bigQuery.query<Record<string, unknown>>(q.freshness),
     ]);
+    for (const [name, rows] of [
+      ['daily', dailyRows],
+      ['hourly', hourlyRows],
+    ] as const) {
+      if (rows.length > MAX_RESULT_ROWS) {
+        throw new Error(
+          `the ${name} billing export query reached the row limit (${MAX_RESULT_ROWS}); nothing was cached`,
+        );
+      }
+    }
     const daily = dailyRows.map(r => ({
       projectId: String(r.project_id),
       usageDate: toDateKey(r.usage_date),
@@ -187,11 +198,6 @@ export async function runSpendScan(
       signals += raised.length;
     }
 
-    const resolved = await store.resolveStaleAlerts(
-      now,
-      progress.periodKey,
-      config.alerts.quietHoursToResolve,
-    );
     await store.purgeRetention(now);
     const exportTime = freshRows[0]?.export_time
       ? new Date(toTime(freshRows[0].export_time)).toISOString()
@@ -205,7 +211,6 @@ export async function runSpendScan(
       status: 'succeeded' as const,
       projects: projectIds.size,
       signals,
-      resolved,
       exportTime,
     };
     await store.finishJobRun(runId, 'succeeded', deps.now(), summary);

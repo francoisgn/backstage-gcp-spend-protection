@@ -13,6 +13,7 @@ import {
 } from '../store/testDatabase';
 import { runSpendScan } from './spendScan';
 import { simulatedBillingExportHandlers } from './simulatedExport';
+import { MAX_RESULT_ROWS } from './queries';
 
 const now = new Date('2026-11-20T10:30:00Z');
 const config = (() => {
@@ -159,3 +160,141 @@ describeWithPostgres(
     });
   },
 );
+
+const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const today = Math.floor(now.getTime() / DAY) * DAY;
+const dateKey = (t: number) => new Date(t).toISOString().slice(0, 10);
+
+describeWithPostgres('runSpendScan: guards of the engines', () => {
+  let knex: Knex;
+  let drop: () => Promise<void>;
+  let store: SpendStore;
+
+  beforeEach(async () => {
+    ({ knex, drop } = await createTestDatabase());
+    await applyMigrations(knex);
+    store = createSpendStore(knex);
+  });
+  afterEach(async () => drop?.());
+
+  const policyFor = (projectId: string, pacingEnabled: boolean) =>
+    store.upsertPolicy({
+      projectId,
+      environment: 'env-a',
+      monthlyThreshold: 3000,
+      currency: 'EUR',
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+      enforcementProvider: null,
+      pacingEnabled,
+      pacingConfig: null,
+      budgetResourceName: null,
+      updatedBy: 'owner@example.com',
+      updatedAt: now,
+    });
+
+  const reader = (
+    daily: Array<{ project_id: string; usage_date: string; net_cost: number }>,
+    hourly: Array<{
+      project_id: string;
+      hour_start: string;
+      net_cost: number;
+    }> = [],
+  ) =>
+    createSimulatedBigQueryReader([
+      { match: /MAX\(export_time\)/, rows: () => [] },
+      { match: /DATE\(usage_start_time\)/, rows: () => daily },
+      { match: /TIMESTAMP_TRUNC/, rows: () => hourly },
+    ]);
+
+  const scan = (bigQuery: ReturnType<typeof reader>, cfg = config) =>
+    runSpendScan({
+      store,
+      bigQuery,
+      config: cfg,
+      logger: mockServices.logger.mock(),
+      now: () => now,
+    });
+
+  it('builds the growth baseline from complete days only: the partial day is left out, no day is added', async () => {
+    const daily = Array.from({ length: 10 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      usage_date: dateKey(today - (10 - i) * DAY),
+      net_cost: 100,
+    }));
+    daily.push({
+      project_id: 'demo-explosion',
+      usage_date: dateKey(today),
+      net_cost: 5000,
+    });
+    const hourly = Array.from({ length: 24 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      hour_start: new Date(
+        Math.floor(now.getTime() / HOUR) * HOUR - (24 - i) * HOUR,
+      ).toISOString(),
+      net_cost: 100,
+    }));
+    expect((await scan(reader(daily, hourly))).status).toBe('succeeded');
+    const [growth] = await store.listAlerts({
+      projectIds: ['demo-explosion'],
+      signalTypes: ['GROWTH'],
+    });
+    expect(growth.details).toMatchObject({
+      historyDays: 10,
+      baselineMedian: 100,
+    });
+  });
+
+  it('raises PACING only when both the project policy and the configuration enable it', async () => {
+    const monthDays = Array.from({ length: 19 }, (_, i) => ({
+      project_id: 'demo-pacing',
+      usage_date: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      net_cost: 150,
+    }));
+    const pacing = async () =>
+      (
+        await store.listAlerts({
+          projectIds: ['demo-pacing'],
+          signalTypes: ['PACING'],
+        })
+      ).length;
+
+    await policyFor('demo-pacing', false);
+    await scan(reader(monthDays));
+    expect(await pacing()).toBe(0);
+
+    await policyFor('demo-pacing', true);
+    await scan(reader(monthDays), {
+      ...config,
+      pacing: { ...config.pacing, enabled: false },
+    });
+    expect(await pacing()).toBe(0);
+
+    await scan(reader(monthDays));
+    expect(await pacing()).toBe(1);
+  });
+
+  it('fails the run instead of truncating when a query reaches the row limit', async () => {
+    const big = Array.from({ length: MAX_RESULT_ROWS + 1 }, () => ({
+      project_id: 'demo-normal',
+      usage_date: dateKey(today - DAY),
+      net_cost: 1,
+    }));
+    const summary = await scan(reader(big));
+    expect(summary).toMatchObject({ status: 'failed' });
+    expect((summary as { error: string }).error).toContain('row limit');
+    expect(
+      await store.dailyCosts('demo-normal', '2026-01-01', '2026-12-31'),
+    ).toEqual([]);
+  });
+
+  it('fails the run when the reader refuses a result above maxRows', async () => {
+    const summary = await scan({
+      query: async () => {
+        throw new Error('The query returned more than maxRows');
+      },
+    } as any);
+    expect(summary.status).toBe('failed');
+  });
+});

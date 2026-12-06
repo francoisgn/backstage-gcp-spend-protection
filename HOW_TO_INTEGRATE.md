@@ -98,7 +98,12 @@ proposes in merge requests. Actions pinned by SHA, WIF bound to one protected br
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice.
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL
-  advisory lock) and records the export freshness; the job summary is logged.
+  advisory lock) and records the export freshness; the job summary is logged. Each query is capped by
+  `billingExport.maxBytesBilled`; a run that reaches the 100 000-row limit fails (see the job runs) rather than
+  truncating.
+- Whenever `gcpSpendProtection` is configured, the `alert-resolve` job runs every 30 minutes (one instance at a time)
+  and resolves alerts of a past month or without a signal for `alerts.quietHoursToResolve` hours, with or without the
+  billing export.
 
 ## Phase 7. Report upstream
 

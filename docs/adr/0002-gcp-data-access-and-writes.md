@@ -38,8 +38,12 @@ Facts (official documentation, read 2026-12-06):
 
 - **Net cost** = `cost + SUM(credits.amount)` (credits are negative), grouped per project and hour; daily and hourly
   slices are cached in `spend_cost_daily` (90 days) and `spend_cost_hourly` (72 hours), top SKUs in `spend_top_skus`.
-  Queries go through gcp-core's `BigQueryReader` with `maximumBytesBilled` from `billingExport.maxBytesBilled` and a
-  partition filter on `usage_start_time`; the table name comes from configuration only.
+  Queries go through gcp-core's `BigQueryReader` (`BigQueryQuery.maximumBytesBilled`, available from gcp-core commit
+  `1323c07`) with `maximumBytesBilled` from `billingExport.maxBytesBilled` (a query above it fails without charge,
+  [jobs.query](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/query)) and a filter on
+  `usage_start_time`; the table name comes from configuration only. A query result is capped at 100 000 rows: the
+  scan asks for one row more and fails the run at the limit, never truncating silently (paging when an estate needs
+  more). Whether the filter prunes partitions depends on how the export table is partitioned: unverified (#10).
 - **Freshness**: the latest `export_time` seen is stored and shown as the "billing export freshness" KPI; the growth
   detector excludes the latest partial day (spec §5.2).
 - **Pub/Sub push** `POST /v1/pubsub/budget`: the route is excluded from Backstage user auth and protected by the OIDC
