@@ -128,16 +128,22 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
     }).then(backend => ({ backend, logger, scheduler }));
   };
 
-  it('starts with an invalid key, logs it by path and keeps the default', async () => {
+  it('starts with an out-of-range key, logs it by path without its value and keeps the default', async () => {
     const { logger, backend } = await startObserved({
-      gcpSpendProtection: { pacing: { multiplier: 'not-a-number' } },
+      gcpSpendProtection: { pacing: { multiplier: '-12345' } },
     });
     await backend.stop();
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('gcpSpendProtection.pacing.multiplier'),
     );
-    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(
-      'not-a-number',
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('-12345');
+  });
+
+  it('refuses to start when a switch is malformed (a typo never falls back to a default)', async () => {
+    await expect(
+      startObserved({ gcpSpendProtection: { pubsub: { enabled: 'yes' } } }),
+    ).rejects.toThrow(
+      'gcpSpendProtection.pubsub.enabled must be true or false',
     );
   });
 

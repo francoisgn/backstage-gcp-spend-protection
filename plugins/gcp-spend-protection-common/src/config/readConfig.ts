@@ -53,6 +53,8 @@ export interface ConfigIssue {
   /** Full key path, e.g. `gcpSpendProtection.pacing.multiplier`. */
   path: string;
   message: string;
+  /** A boolean or number key with a malformed value: the backend refuses to start. */
+  fatal?: boolean;
 }
 
 /** @public */
@@ -61,23 +63,49 @@ export type ReadConfigResult =
   | { configured: true; config: SpendProtectionConfig; issues: ConfigIssue[] };
 
 const ROOT = GCP_SPEND_PROTECTION_CONFIG_ROOT;
-const nonNeg = z.number().finite().nonnegative();
-const pos = z.number().finite().positive();
+/**
+ * Backstage substitutes `${ENV_VAR}` as a string, so a boolean or number key may arrive as text. Accepted: a real
+ * boolean or exactly "true"/"false"; a finite number or a decimal string. Anything else is a **fatal** issue: a
+ * switch must never fall back to its default because of a typo (it would fail open). A well-typed value out of range
+ * is an ordinary issue (default applies, warning logged).
+ */
+const FATAL = { fatal: true } as const;
+const bool = z.unknown().transform((v, ctx) => {
+  if (typeof v === 'boolean') return v;
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  ctx.addIssue({
+    code: 'custom',
+    message: 'must be true or false',
+    params: FATAL,
+  });
+  return z.NEVER;
+});
+const DECIMAL = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const numeric = z.unknown().transform((v, ctx) => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && DECIMAL.test(v.trim())) return Number(v.trim());
+  ctx.addIssue({ code: 'custom', message: 'must be a number', params: FATAL });
+  return z.NEVER;
+});
+const nonNeg = numeric.pipe(z.number().nonnegative());
+const pos = numeric.pipe(z.number().positive());
+const int = (min: number) => numeric.pipe(z.number().int().min(min));
 
 const pacingSchema = z.object({
-  enabled: z.boolean().default(DEFAULT_PACING_CONFIG.enabled),
+  enabled: bool.default(DEFAULT_PACING_CONFIG.enabled),
   mode: z.enum(['proportional', 'weekly']).default(DEFAULT_PACING_CONFIG.mode),
   multiplier: pos.default(DEFAULT_PACING_CONFIG.multiplier),
-  maxWeeklySharePct: pos
-    .max(100)
+  maxWeeklySharePct: numeric
+    .pipe(z.number().positive().max(100))
     .default(DEFAULT_PACING_CONFIG.maxWeeklySharePct),
   minCostFloor: nonNeg.default(DEFAULT_PACING_CONFIG.minCostFloor),
 });
 
 const g = DEFAULT_GROWTH_CONFIG;
 const growthSchema = z.object({
-  baselineDays: z.number().int().min(1).default(g.baselineDays),
-  minBaselineDays: z.number().int().min(1).default(g.minBaselineDays),
+  baselineDays: int(1).default(g.baselineDays),
+  minBaselineDays: int(1).default(g.minBaselineDays),
   minCost24h: nonNeg.default(g.minCost24h),
   criticalMinCost24h: nonNeg.default(g.criticalMinCost24h),
   criticalGrowthFactor: pos.default(g.criticalGrowthFactor),
@@ -93,12 +121,12 @@ const environmentSchema = z
     defaultThreshold: pos.optional(),
     minSelfServiceThreshold: nonNeg.default(0),
     maxSelfServiceThreshold: pos,
-    allowHardCap: z.boolean().optional(),
+    allowHardCap: bool.optional(),
     allowedCapModes: z
       .enum(['soft_only', 'soft_or_hard', 'hard_admin_only'])
       .optional(),
-    defaultHardCapMarginPct: z.number().int().min(0).default(20),
-    maxHardCapMarginPct: z.number().int().min(0).default(100),
+    defaultHardCapMarginPct: int(0).default(20),
+    maxHardCapMarginPct: int(0).default(100),
   })
   .superRefine((e, ctx) => {
     if (e.allowHardCap !== undefined && e.allowedCapModes !== undefined) {
@@ -131,7 +159,7 @@ const environmentSchema = z
 
 const pubsubSchema = z
   .object({
-    enabled: z.boolean().default(false),
+    enabled: bool.default(false),
     expectedAudience: z.string().min(1).optional(),
     expectedServiceAccount: z.string().min(1).optional(),
   })
@@ -157,17 +185,14 @@ const TABLE =
   /^[a-z][a-z0-9-]{4,28}[a-z0-9](?::[a-z0-9-]+)?\.[A-Za-z0-9_]{1,1024}\.[A-Za-z0-9_]{1,1024}$/;
 const billingExportSchema = z
   .object({
-    enabled: z.boolean().default(false),
+    enabled: bool.default(false),
     bigqueryTable: z
       .string()
       .regex(TABLE, 'must be <project>.<dataset>.<table>')
       .optional(),
     location: z.string().min(1).optional(),
     scanScheduleCron: z.string().min(1).default('20 */2 * * *'),
-    maxBytesBilled: z
-      .union([z.string().regex(/^\d+$/), z.number().int().positive()])
-      .default('1073741824')
-      .transform(v => Number(v)),
+    maxBytesBilled: int(1).default(1073741824),
   })
   .superRefine((b, ctx) => {
     if (b.enabled && !b.bigqueryTable)
@@ -198,9 +223,11 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     for (const i of error.issues) {
       const path = [prefix, ...i.path.map(String)].filter(Boolean).join('.');
       // The message names the expectation, never the received value (no secret in logs).
+      const fatal = i.code === 'custom' && (i as any).params?.fatal === true;
       issues.push({
         path,
         message: i.code === 'custom' ? i.message : `invalid (${i.code})`,
+        ...(fatal ? { fatal: true } : {}),
       });
     }
   };

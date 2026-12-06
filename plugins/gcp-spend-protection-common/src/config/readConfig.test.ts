@@ -194,4 +194,96 @@ describe('readSpendProtectionConfig', () => {
     if (!r.configured) throw new Error();
     expect(r.issues[0].path).toBe('gcpSpendProtection');
   });
+
+  describe('booleans and numbers from environment variables (strings)', () => {
+    it('accepts the exact strings "true"/"false" and numeric strings', () => {
+      const r = readSpendProtectionConfig({
+        pubsub: {
+          enabled: 'true',
+          expectedAudience: 'https://backstage.example.com/x',
+          expectedServiceAccount: 'push@example.com',
+        },
+        billingExport: { enabled: 'false' },
+        pacing: { enabled: 'false', multiplier: '1.5', minCostFloor: '0' },
+        growthDetection: { baselineDays: '14' },
+        alerts: { quietHoursToResolve: '24' },
+        environments: {
+          'env-a': {
+            maxSelfServiceThreshold: '500',
+            allowHardCap: 'true',
+            defaultHardCapMarginPct: '10',
+          },
+        },
+      });
+      if (!r.configured) throw new Error();
+      expect(r.issues).toEqual([]);
+      expect(r.config.pubsub.enabled).toBe(true);
+      expect(r.config.billingExport.enabled).toBe(false);
+      expect(r.config.pacing).toMatchObject({
+        enabled: false,
+        multiplier: 1.5,
+        minCostFloor: 0,
+      });
+      expect(r.config.growthDetection.baselineDays).toBe(14);
+      expect(r.config.alerts.quietHoursToResolve).toBe(24);
+      expect(r.config.environments['env-a']).toMatchObject({
+        maxSelfServiceThreshold: 500,
+        allowedCapModes: 'soft_or_hard',
+        defaultHardCapMarginPct: 10,
+      });
+    });
+
+    it.each([
+      ['pubsub.enabled', { pubsub: { enabled: 'yes' } }],
+      ['billingExport.enabled', { billingExport: { enabled: 'TRUE' } }],
+      ['pacing.enabled', { pacing: { enabled: 1 } }],
+      ['pacing.multiplier', { pacing: { multiplier: '1,5' } }],
+      [
+        'environments.env-a.allowHardCap',
+        {
+          environments: {
+            'env-a': { maxSelfServiceThreshold: 5, allowHardCap: 'on' },
+          },
+        },
+      ],
+      [
+        'environments.env-a.maxSelfServiceThreshold',
+        { environments: { 'env-a': { maxSelfServiceThreshold: '' } } },
+      ],
+    ])(
+      'reports %s with a malformed value as fatal, never as the default',
+      (path, raw) => {
+        const r = readSpendProtectionConfig(raw);
+        if (!r.configured) throw new Error();
+        expect(r.issues).toContainEqual(
+          expect.objectContaining({
+            path: `gcpSpendProtection.${path}`,
+            fatal: true,
+          }),
+        );
+      },
+    );
+
+    it('keeps an out-of-range value non-fatal: default and warning', () => {
+      const r = readSpendProtectionConfig({ pacing: { multiplier: '-1' } });
+      if (!r.configured) throw new Error();
+      expect(r.issues).toEqual([
+        expect.objectContaining({
+          path: 'gcpSpendProtection.pacing.multiplier',
+        }),
+      ]);
+      expect(r.issues[0].fatal).toBeFalsy();
+    });
+
+    it('keeps the safe defaults for the switches: shadow, no push endpoint, no scan, soft cap only', () => {
+      const r = readSpendProtectionConfig({
+        environments: { 'env-a': { maxSelfServiceThreshold: 5 } },
+      });
+      if (!r.configured) throw new Error();
+      expect(r.config.mode).toBe('shadow');
+      expect(r.config.pubsub.enabled).toBe(false);
+      expect(r.config.billingExport.enabled).toBe(false);
+      expect(r.config.environments['env-a'].allowedCapModes).toBe('soft_only');
+    });
+  });
 });

@@ -60,6 +60,15 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           deps.config.getOptional(GCP_SPEND_PROTECTION_CONFIG_ROOT),
         );
         if (read.configured) {
+          const fatal = read.issues.filter(i => i.fatal);
+          if (fatal.length > 0) {
+            // A malformed switch must not fall back to a default (fail open): refuse to start, name the keys only.
+            throw new Error(
+              `Invalid configuration, the plugin does not start: ${fatal
+                .map(i => `${i.path} ${i.message}`)
+                .join('; ')}`,
+            );
+          }
           for (const issue of read.issues) {
             logger.warn(
               `Invalid ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.${issue.path}: ${issue.message}; the default applies`,
