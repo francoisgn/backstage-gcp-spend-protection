@@ -4,6 +4,10 @@
  * and the rest of the plugin keeps working.
  */
 import { z } from 'zod';
+import {
+  configBoolean,
+  configNumber,
+} from '@belayline/backstage-plugin-gcp-core-common';
 import type { GrowthConfig } from '../engine/growth';
 import type { PacingConfig } from '../engine/pacing';
 import type { EnvironmentPolicy } from '../engine/guardrails';
@@ -64,69 +68,54 @@ export type ReadConfigResult =
 
 const ROOT = GCP_SPEND_PROTECTION_CONFIG_ROOT;
 /**
- * Backstage substitutes `${ENV_VAR}` as a string, so a boolean or number key may arrive as text. Accepted: a real
- * boolean or exactly "true"/"false"; a finite number or a decimal string. Anything else is a **fatal** issue: a
- * switch must never fall back to its default because of a typo (it would fail open). A well-typed value out of range
- * is an ordinary issue (default applies, warning logged).
+ * Booleans and numbers go through gcp-core's strict helpers (`configBoolean`, `configNumber`): Backstage substitutes
+ * `${ENV_VAR}` as a string, so "true"/"false" and plain decimal strings are accepted, and any other value of a boolean
+ * or number key is a **fatal** issue (a switch must never fall back to its default because of a typo: it would fail
+ * open). A well-typed value out of range is an ordinary issue (default applies, warning logged).
  */
-const FATAL = { fatal: true } as const;
-const bool = z.unknown().transform((v, ctx) => {
-  if (typeof v === 'boolean') return v;
-  if (v === 'true') return true;
-  if (v === 'false') return false;
-  ctx.addIssue({
-    code: 'custom',
-    message: 'must be true or false',
-    params: FATAL,
-  });
-  return z.NEVER;
-});
-const DECIMAL = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
-const numeric = z.unknown().transform((v, ctx) => {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && DECIMAL.test(v.trim())) return Number(v.trim());
-  ctx.addIssue({ code: 'custom', message: 'must be a number', params: FATAL });
-  return z.NEVER;
-});
-const nonNeg = numeric.pipe(z.number().nonnegative());
-const pos = numeric.pipe(z.number().positive());
-const int = (min: number) => numeric.pipe(z.number().int().min(min));
+const bool = configBoolean;
+const nonNeg = (d: number) => configNumber(d, { min: 0 });
+const pos = (d: number) =>
+  configNumber(d).refine(v => v > 0, { message: 'must be positive' });
+const int = (min: number, d: number) => configNumber(d, { min, int: true });
+/** A required number: absent is reported (NaN is not a number for zod), like a malformed value. */
+const REQUIRED = Number.NaN;
 
 const pacingSchema = z.object({
-  enabled: bool.default(DEFAULT_PACING_CONFIG.enabled),
+  enabled: bool(DEFAULT_PACING_CONFIG.enabled),
   mode: z.enum(['proportional', 'weekly']).default(DEFAULT_PACING_CONFIG.mode),
-  multiplier: pos.default(DEFAULT_PACING_CONFIG.multiplier),
-  maxWeeklySharePct: numeric
-    .pipe(z.number().positive().max(100))
-    .default(DEFAULT_PACING_CONFIG.maxWeeklySharePct),
-  minCostFloor: nonNeg.default(DEFAULT_PACING_CONFIG.minCostFloor),
+  multiplier: pos(DEFAULT_PACING_CONFIG.multiplier),
+  maxWeeklySharePct: configNumber(DEFAULT_PACING_CONFIG.maxWeeklySharePct, {
+    max: 100,
+  }).refine(v => v > 0, { message: 'must be positive' }),
+  minCostFloor: nonNeg(DEFAULT_PACING_CONFIG.minCostFloor),
 });
 
 const g = DEFAULT_GROWTH_CONFIG;
 const growthSchema = z.object({
-  baselineDays: int(1).default(g.baselineDays),
-  minBaselineDays: int(1).default(g.minBaselineDays),
-  minCost24h: nonNeg.default(g.minCost24h),
-  criticalMinCost24h: nonNeg.default(g.criticalMinCost24h),
-  criticalGrowthFactor: pos.default(g.criticalGrowthFactor),
-  warningGrowthFactor: pos.default(g.warningGrowthFactor),
-  infoGrowthFactor: pos.default(g.infoGrowthFactor),
-  minRobustZ: nonNeg.default(g.minRobustZ),
-  criticalDoublingHours: pos.default(g.criticalDoublingHours),
-  baselineFloor: pos.default(g.baselineFloor),
+  baselineDays: int(1, g.baselineDays),
+  minBaselineDays: int(1, g.minBaselineDays),
+  minCost24h: nonNeg(g.minCost24h),
+  criticalMinCost24h: nonNeg(g.criticalMinCost24h),
+  criticalGrowthFactor: pos(g.criticalGrowthFactor),
+  warningGrowthFactor: pos(g.warningGrowthFactor),
+  infoGrowthFactor: pos(g.infoGrowthFactor),
+  minRobustZ: nonNeg(g.minRobustZ),
+  criticalDoublingHours: pos(g.criticalDoublingHours),
+  baselineFloor: pos(g.baselineFloor),
 });
 
 const environmentSchema = z
   .object({
-    defaultThreshold: pos.optional(),
-    minSelfServiceThreshold: nonNeg.default(0),
-    maxSelfServiceThreshold: pos,
-    allowHardCap: bool.optional(),
+    defaultThreshold: pos(1).optional(),
+    minSelfServiceThreshold: nonNeg(0),
+    maxSelfServiceThreshold: pos(REQUIRED),
+    allowHardCap: bool(false).optional(),
     allowedCapModes: z
       .enum(['soft_only', 'soft_or_hard', 'hard_admin_only'])
       .optional(),
-    defaultHardCapMarginPct: int(0).default(20),
-    maxHardCapMarginPct: int(0).default(100),
+    defaultHardCapMarginPct: int(0, 20),
+    maxHardCapMarginPct: int(0, 100),
   })
   .superRefine((e, ctx) => {
     if (e.allowHardCap !== undefined && e.allowedCapModes !== undefined) {
@@ -159,7 +148,7 @@ const environmentSchema = z
 
 const pubsubSchema = z
   .object({
-    enabled: bool.default(false),
+    enabled: bool(false),
     expectedAudience: z.string().min(1).optional(),
     expectedServiceAccount: z.string().min(1).optional(),
   })
@@ -185,14 +174,14 @@ const TABLE =
   /^[a-z][a-z0-9-]{4,28}[a-z0-9](?::[a-z0-9-]+)?\.[A-Za-z0-9_]{1,1024}\.[A-Za-z0-9_]{1,1024}$/;
 const billingExportSchema = z
   .object({
-    enabled: bool.default(false),
+    enabled: bool(false),
     bigqueryTable: z
       .string()
       .regex(TABLE, 'must be <project>.<dataset>.<table>')
       .optional(),
     location: z.string().min(1).optional(),
     scanScheduleCron: z.string().min(1).default('20 */2 * * *'),
-    maxBytesBilled: int(1).default(1073741824),
+    maxBytesBilled: int(1, 1073741824),
   })
   .superRefine((b, ctx) => {
     if (b.enabled && !b.bigqueryTable)
@@ -215,18 +204,40 @@ const enforcementSchema = z.object({
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+const STRICT_TYPE_MESSAGE: Record<string, string> = {
+  boolean: 'must be true or false',
+  number: 'must be a number',
+};
+
+const issueMessage = (i: z.core.$ZodIssue): string =>
+  i.code === 'custom' ? i.message : `invalid (${i.code})`;
+
+const valueAt = (input: unknown, path: readonly PropertyKey[]): unknown =>
+  path.reduce<unknown>(
+    (v, k) =>
+      typeof v === 'object' && v !== null
+        ? (v as Record<PropertyKey, unknown>)[k]
+        : undefined,
+    input,
+  );
+
 /** @public */
 export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
   if (raw === undefined || raw === null) return { configured: false };
   const issues: ConfigIssue[] = [];
-  const report = (prefix: string, error: z.ZodError) => {
+  const report = (prefix: string, error: z.ZodError, input: unknown) => {
     for (const i of error.issues) {
       const path = [prefix, ...i.path.map(String)].filter(Boolean).join('.');
       // The message names the expectation, never the received value (no secret in logs).
-      const fatal = i.code === 'custom' && (i as any).params?.fatal === true;
+      // A present but malformed boolean or number is fatal; an absent required one is an ordinary issue.
+      const expected = String((i as { expected?: unknown }).expected);
+      const fatal =
+        i.code === 'invalid_type' &&
+        expected in STRICT_TYPE_MESSAGE &&
+        valueAt(input, i.path) !== undefined;
       issues.push({
         path,
-        message: i.code === 'custom' ? i.message : `invalid (${i.code})`,
+        message: fatal ? STRICT_TYPE_MESSAGE[expected] : issueMessage(i),
         ...(fatal ? { fatal: true } : {}),
       });
     }
@@ -248,7 +259,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       section[key] ?? (OBJECT_SECTIONS.includes(key) ? {} : undefined);
     const r = schema.safeParse(value);
     if (r.success) return r.data;
-    report(`${ROOT}.${key}`, r.error);
+    report(`${ROOT}.${key}`, r.error, value);
     return fallback;
   }
 
@@ -292,7 +303,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
   );
   const alerts = parse(
     'alerts',
-    z.object({ quietHoursToResolve: pos.default(48) }),
+    z.object({ quietHoursToResolve: pos(48) }),
     { quietHoursToResolve: 48 },
   );
   const enforcement = parse('enforcement', enforcementSchema, {
@@ -310,7 +321,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     for (const [name, value] of Object.entries(rawEnvs)) {
       const r = environmentSchema.safeParse(value);
       if (!r.success) {
-        report(`${ROOT}.environments.${name}`, r.error);
+        report(`${ROOT}.environments.${name}`, r.error, value);
         continue;
       }
       const e = r.data;

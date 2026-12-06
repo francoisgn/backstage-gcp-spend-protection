@@ -235,7 +235,7 @@ describe('readSpendProtectionConfig', () => {
 
     it.each([
       ['pubsub.enabled', { pubsub: { enabled: 'yes' } }],
-      ['billingExport.enabled', { billingExport: { enabled: 'TRUE' } }],
+      ['billingExport.enabled', { billingExport: { enabled: '1' } }],
       ['pacing.enabled', { pacing: { enabled: 1 } }],
       ['pacing.multiplier', { pacing: { multiplier: '1,5' } }],
       [
@@ -263,6 +263,28 @@ describe('readSpendProtectionConfig', () => {
         );
       },
     );
+
+    it('accepts "true"/"false" in any case and a decimal string, as gcp-core configBoolean/configNumber do', () => {
+      const r = readSpendProtectionConfig({
+        pubsub: { enabled: ' FALSE ' },
+        pacing: { enabled: 'True', multiplier: ' 2.5 ' },
+      });
+      if (!r.configured) throw new Error();
+      expect(r.issues).toEqual([]);
+      expect(r.config.pubsub.enabled).toBe(false);
+      expect(r.config.pacing).toMatchObject({ enabled: true, multiplier: 2.5 });
+    });
+
+    it('keeps a missing required number an ordinary issue: the environment is skipped, the backend starts', () => {
+      const r = readSpendProtectionConfig({ environments: { 'env-a': {} } });
+      if (!r.configured) throw new Error();
+      expect(r.issues).toEqual([
+        expect.objectContaining({
+          path: 'gcpSpendProtection.environments.env-a.maxSelfServiceThreshold',
+        }),
+      ]);
+      expect(r.issues[0].fatal).toBeFalsy();
+    });
 
     it('keeps an out-of-range value non-fatal: default and warning', () => {
       const r = readSpendProtectionConfig({ pacing: { multiplier: '-1' } });
