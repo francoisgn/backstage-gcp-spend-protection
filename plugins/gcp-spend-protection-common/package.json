@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@backstage/cli": "^0.36.8",
-    "@belayline/backstage-plugin-gcp-core-common": "git+https://github.com/francoisgn/backstage-gcp-core-specs.git#workspace=@belayline/backstage-plugin-gcp-core-common&commit=91b3493370ae11ecd2a92c07b43fdf50a9286318",
+    "@belayline/backstage-plugin-gcp-core-common": "git+https://github.com/francoisgn/backstage-gcp-core-specs.git#workspace=@belayline/backstage-plugin-gcp-core-common&commit=1323c07aa39b909720cf90ae2204d2c74d7ff4a3",
     "eslint": "^8.57.1"
   }
 }
