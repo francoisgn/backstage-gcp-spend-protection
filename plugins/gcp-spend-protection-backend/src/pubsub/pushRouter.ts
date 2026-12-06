@@ -17,13 +17,7 @@ import type { PushVerifier } from './oidcVerifier';
 export interface PushDeps {
   logger: LoggerService;
   verify: PushVerifier;
-  store: Pick<
-    SpendStore,
-    | 'findPolicyByBudgetId'
-    | 'hasBudgetEvent'
-    | 'recordBudgetEvent'
-    | 'applyAlertSignal'
-  >;
+  store: Pick<SpendStore, 'findPolicyByBudgetId' | 'recordBudgetNotification'>;
   now: () => Date;
 }
 
@@ -77,42 +71,38 @@ export function createPushRouter(deps: PushDeps): express.Router {
       return;
     }
     const n = parsed.value;
-    if (await deps.store.hasBudgetEvent(messageId)) {
-      res.status(204).end();
-      return;
-    }
     const policy = await deps.store.findPolicyByBudgetId(n.budgetId);
     const now = deps.now();
-    if (policy) {
-      // Signals first, the event last: if a signal fails the request answers 500, Pub/Sub redelivers, and the
-      // message is processed again instead of being lost as a duplicate. A concurrent redelivery can at worst
-      // count one extra occurrence on the same alert (the alert itself stays unique).
-      for (const signal of budgetNotificationToSignals(
-        n,
-        policy.projectId,
-        now,
-      )) {
-        await deps.store.applyAlertSignal(signal);
-      }
-    } else {
+    if (!policy) {
       // Acknowledged: a budget this plugin does not manage must not be redelivered forever.
       deps.logger.info(
         `Budget notification for an unknown budget ${n.budgetId}: stored, no alert`,
       );
     }
-    await deps.store.recordBudgetEvent({
-      messageId,
-      projectId: policy?.projectId ?? null,
-      budgetId: n.budgetId,
-      costAmount: n.costAmount,
-      budgetAmount: n.budgetAmount,
-      thresholdPct:
-        n.alertThresholdExceeded === undefined
-          ? null
-          : Math.round(n.alertThresholdExceeded * 100),
-      kind: 'ACTUAL',
-      receivedAt: now,
-    });
+    // The notification carries an actual threshold, a forecast one, both, or none (a status update).
+    const kind =
+      n.alertThresholdExceeded !== undefined
+        ? 'ACTUAL'
+        : n.forecastThresholdExceeded !== undefined
+        ? 'FORECAST'
+        : 'STATUS';
+    const fraction = n.alertThresholdExceeded ?? n.forecastThresholdExceeded;
+    // One transaction (store): a redelivery, even concurrent, is a duplicate and raises nothing; a failing signal
+    // rolls the event back and answers 500, so Pub/Sub redelivers.
+    await deps.store.recordBudgetNotification(
+      {
+        messageId,
+        projectId: policy?.projectId ?? null,
+        budgetId: n.budgetId,
+        costAmount: n.costAmount,
+        budgetAmount: n.budgetAmount,
+        thresholdPct:
+          fraction === undefined ? null : Math.round(fraction * 100),
+        kind,
+        receivedAt: now,
+      },
+      policy ? budgetNotificationToSignals(n, policy.projectId, now) : [],
+    );
     res.status(204).end();
   });
   return router;

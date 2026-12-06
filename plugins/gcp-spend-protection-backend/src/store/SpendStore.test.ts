@@ -1,5 +1,8 @@
 import { Knex } from 'knex';
-import { AlertSignal } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import {
+  AlertSignal,
+  alertDedupKey,
+} from '@belayline/backstage-plugin-gcp-spend-protection-common';
 import { applyMigrations } from './migrations';
 import { createSpendStore, SpendStore } from './SpendStore';
 import { createTestDatabase, describeWithPostgres } from './testDatabase';
@@ -262,7 +265,7 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
       justification: 'launch month, two regions',
       createdAt: at(2),
     });
-    expect(second).toEqual({ id: first.id, updated: true });
+    expect(second).toEqual({ id: first.id, updated: true, conflict: false });
     const pending = await store.listThresholdRequests({
       projectIds: ['demo-project-003'],
       status: ['PENDING'],
@@ -293,5 +296,148 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
     expect(
       await store.listThresholdRequests({ projectIds: ['demo-project-404'] }),
     ).toHaveLength(1);
+  });
+
+  /** Waits until a statement of another connection waits for a lock (deterministic interleaving). */
+  async function untilBlocked() {
+    for (let i = 0; i < 200; i++) {
+      const { rows } = await knex.raw(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`,
+      );
+      if (rows[0].n > 0) return;
+      await new Promise(r => setTimeout(r, 25));
+    }
+    throw new Error('no blocked statement');
+  }
+
+  it('retries a first insert that loses the race to a concurrent first signal (unique violation)', async () => {
+    const signal: AlertSignal = { ...growth, projectId: 'demo-race-001' };
+    const other = await knex.transaction();
+    // The competitor's first insert, not committed yet: invisible to the store's SELECT … FOR UPDATE.
+    await other('spend_alerts').insert({
+      dedup_key: alertDedupKey(signal),
+      project_id: signal.projectId,
+      signal_type: signal.signalType,
+      severity: signal.severity,
+      period_key: signal.periodKey,
+      status: 'OPEN',
+      current_cost: 1,
+      details_json: '{}',
+      occurrences: 1,
+      opened_at: t0,
+      last_signal_at: t0,
+    });
+    const pending = store.applyAlertSignal({ ...signal, observedAt: at(1) });
+    await untilBlocked(); // the store's insert waits on the unique index
+    await other.commit();
+    const result = await pending;
+    expect(result.action).toBe('update');
+    const rows = await store.listAlerts({ projectIds: ['demo-race-001'] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].occurrences).toBe(2);
+  });
+
+  it('does not resolve an alert whose signal arrived while the resolution ran', async () => {
+    const signal: AlertSignal = { ...growth, projectId: 'demo-race-002' };
+    const { id } = await store.applyAlertSignal(signal);
+    const other = await knex.transaction();
+    // A fresh signal locks the row and moves last_signal_at, not committed yet.
+    await other('spend_alerts')
+      .where({ id })
+      .update({ last_signal_at: at(60) });
+    const resolving = store.resolveStaleAlerts(at(50), '2026-11', 48);
+    await untilBlocked(); // the guarded UPDATE waits for the row lock
+    await other.commit();
+    await resolving; // other stale alerts of this database may resolve; this one must not
+    expect((await store.getAlert(id))?.status).toBe('OPEN');
+  });
+
+  it('records a budget notification and its signals in one transaction, once per message_id', async () => {
+    const signal: AlertSignal = {
+      projectId: 'demo-push-001',
+      signalType: 'BUDGET',
+      severity: 'WARNING',
+      periodKey: '2026-11',
+      thresholdPct: 90,
+      basis: 'ACTUAL',
+      currentCost: 900,
+      observedAt: t0,
+    };
+    const event = {
+      messageId: 'msg-concurrent-1',
+      projectId: 'demo-push-001',
+      budgetId: 'budget-push-1',
+      costAmount: 900,
+      budgetAmount: 1000,
+      thresholdPct: 90,
+      kind: 'ACTUAL',
+      receivedAt: t0,
+    };
+    const outcomes = await Promise.all([
+      store.recordBudgetNotification(event, [signal]),
+      store.recordBudgetNotification(event, [signal]),
+    ]);
+    expect([...outcomes].sort()).toEqual(['duplicate', 'inserted']);
+    const rows = await store.listAlerts({ projectIds: ['demo-push-001'] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].occurrences).toBe(1);
+  });
+
+  it('rolls the event back when a signal fails, so the redelivery is processed again', async () => {
+    const event = {
+      messageId: 'msg-rollback-1',
+      projectId: 'demo-push-002',
+      budgetId: 'budget-push-2',
+      costAmount: 900,
+      budgetAmount: 1000,
+      thresholdPct: 90,
+      kind: 'ACTUAL',
+      receivedAt: t0,
+    };
+    const tooLong: AlertSignal = {
+      ...growth,
+      projectId: 'x'.repeat(200), // longer than the column: the database refuses it
+    };
+    await expect(
+      store.recordBudgetNotification(event, [
+        { ...growth, projectId: 'demo-push-002' },
+        tooLong,
+      ]),
+    ).rejects.toThrow();
+    expect(await store.hasBudgetEvent('msg-rollback-1')).toBe(false);
+    expect(
+      await store.listAlerts({ projectIds: ['demo-push-002'] }),
+    ).toHaveLength(0);
+  });
+
+  it("refuses to overwrite another requester's pending request", async () => {
+    const base = {
+      projectId: 'demo-project-005',
+      requestedCapMode: 'SOFT' as const,
+      requestedMarginPct: null,
+      justification: 'first',
+      createdAt: at(1),
+    };
+    const first = await store.createThresholdRequest({
+      ...base,
+      requesterEmail: 'owner-a@example.com',
+      requestedThreshold: 7000,
+    });
+    const second = await store.createThresholdRequest({
+      ...base,
+      requesterEmail: 'owner-b@example.com',
+      requestedThreshold: 9000,
+      justification: 'second',
+    });
+    expect(second).toEqual({ id: first.id, updated: false, conflict: true });
+    const [pending] = await store.listThresholdRequests({
+      projectIds: ['demo-project-005'],
+      status: ['PENDING'],
+    });
+    expect(pending).toMatchObject({
+      requesterEmail: 'owner-a@example.com',
+      requestedThreshold: 7000,
+      justification: 'first',
+    });
   });
 });

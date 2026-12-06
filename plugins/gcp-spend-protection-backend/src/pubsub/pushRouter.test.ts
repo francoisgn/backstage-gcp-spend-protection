@@ -51,23 +51,29 @@ function setup(verifyOk = true) {
           ? ({ projectId: 'demo-project-001' } as any)
           : undefined;
       },
-      async hasBudgetEvent(id: string) {
-        return events.has(id);
-      },
-      async recordBudgetEvent(e: any) {
+      // Mirrors the store's transaction: duplicate → nothing; a failing signal → nothing stored.
+      async recordBudgetNotification(e: any, raised: any[]) {
         if (events.has(e.messageId)) return 'duplicate' as const;
+        const applied: unknown[] = [];
+        for (const s of raised) {
+          await apply(s);
+          applied.push(s);
+        }
+        signals.push(...applied);
         events.set(e.messageId, e);
         return 'inserted' as const;
       },
-      async applyAlertSignal(s: any) {
-        signals.push(s);
-        return { action: 'create', alert: s, id: signals.length } as any;
-      },
     },
   };
+  let apply = async (_s: unknown): Promise<void> => {};
   const app = express();
   app.use(createPushRouter(deps));
-  return { app, deps, events, signals };
+  const failSignals = () => {
+    apply = async () => {
+      throw new Error('database down');
+    };
+  };
+  return { app, deps, events, signals, failSignals };
 }
 
 describe('POST /v1/pubsub/budget', () => {
@@ -138,16 +144,29 @@ describe('POST /v1/pubsub/budget', () => {
   });
 
   it('answers 500 and stores no event when raising the signal fails, so Pub/Sub redelivers', async () => {
-    const { app, deps, events } = setup();
-    deps.store.applyAlertSignal = jest.fn(async () => {
-      throw new Error('database down');
-    });
+    const { app, events, failSignals } = setup();
+    failSignals();
     const res = await request(app)
       .post('/v1/pubsub/budget')
       .set('authorization', 'Bearer t')
       .send(push(notification));
     expect(res.status).toBe(500);
     expect(events.size).toBe(0);
+  });
+
+  it('stores a forecast-only notification as FORECAST with its threshold', async () => {
+    const { app, events, signals } = setup();
+    const { alertThresholdExceeded: _a, ...rest } = notification;
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push({ ...rest, forecastThresholdExceeded: 1.0 }));
+    expect(res.status).toBe(204);
+    expect(events.get('m-1')).toMatchObject({
+      kind: 'FORECAST',
+      thresholdPct: 100,
+    });
+    expect(signals).toEqual([expect.objectContaining({ basis: 'FORECAST' })]);
   });
 
   it('acknowledges a notification without a crossed threshold without a signal', async () => {
@@ -159,6 +178,10 @@ describe('POST /v1/pubsub/budget', () => {
       .send(push(quiet));
     expect(res.status).toBe(204);
     expect(events.size).toBe(1);
+    expect(events.get('m-1')).toMatchObject({
+      kind: 'STATUS',
+      thresholdPct: null,
+    });
     expect(signals).toHaveLength(0);
   });
 

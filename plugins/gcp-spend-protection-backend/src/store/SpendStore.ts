@@ -75,7 +75,10 @@ export interface ThresholdRequest {
 export interface SpendStore {
   getPolicy(projectId: string): Promise<ProjectPolicy | undefined>;
   listPolicies(projectIds?: string[]): Promise<ProjectPolicy[]>;
-  /** Creates the project's PENDING request, or updates it when one exists (one pending request per project). */
+  /**
+   * Creates the project's PENDING request, or updates it when the same requester has one (one pending request per
+   * project). A pending request of another requester is never overwritten: `conflict: true`, nothing changes.
+   */
   createThresholdRequest(
     request: Pick<
       ThresholdRequest,
@@ -87,7 +90,7 @@ export interface SpendStore {
       | 'justification'
       | 'createdAt'
     >,
-  ): Promise<{ id: number; updated: boolean }>;
+  ): Promise<{ id: number; updated: boolean; conflict: boolean }>;
   listThresholdRequests(filter?: {
     projectIds?: string[];
     status?: ThresholdRequest['status'][];
@@ -103,6 +106,14 @@ export interface SpendStore {
   applyAlertSignal(
     signal: AlertSignal,
   ): Promise<ApplySignalResult & { id: number }>;
+  /**
+   * Stores a Pub/Sub budget message and applies its signals in one transaction: a redelivery (even concurrent) is
+   * `duplicate` and applies nothing; a failing signal rolls the event back, so the redelivery is processed again.
+   */
+  recordBudgetNotification(
+    event: BudgetEventRecord,
+    signals: AlertSignal[],
+  ): Promise<'inserted' | 'duplicate'>;
   getAlert(id: number): Promise<StoredAlert | undefined>;
   listAlerts(filter?: AlertFilter): Promise<StoredAlert[]>;
   acknowledgeAlert(
@@ -236,10 +247,25 @@ function alertRow(a: SpendAlert) {
 
 const UNIQUE_VIOLATION = '23505';
 
+function budgetEventRow(e: BudgetEventRecord) {
+  return {
+    message_id: e.messageId,
+    project_id: e.projectId,
+    budget_id: e.budgetId,
+    cost_amount: e.costAmount,
+    budget_amount: e.budgetAmount,
+    threshold_pct: e.thresholdPct,
+    kind: e.kind,
+    received_at: e.receivedAt,
+  };
+}
+
 /** PostgreSQL implementation of the store (Knex). Audit and enforcement logs have no update or delete here. */
 export function createSpendStore(knex: Knex): SpendStore {
-  async function applyOnce(signal: AlertSignal) {
-    return knex.transaction(async trx => {
+  // `conn.transaction` is a transaction on `knex` and a savepoint inside an outer transaction, so a unique violation
+  // rolls back only this attempt and the retry can run in the same outer transaction.
+  async function applyOnce(signal: AlertSignal, conn: Knex | Knex.Transaction) {
+    return conn.transaction(async trx => {
       const key = alertDedupKey(signal);
       const active = await trx('spend_alerts')
         .where({ dedup_key: key })
@@ -258,6 +284,21 @@ export function createSpendStore(knex: Knex): SpendStore {
         .update(alertRow(result.alert));
       return { ...result, id: Number(active.id) };
     });
+  }
+
+  // Two concurrent first signals both see no active row; the partial unique index rejects the second insert, which
+  // is retried and then finds the row (and locks it) as an update.
+  async function applyWithRetry(
+    signal: AlertSignal,
+    conn: Knex | Knex.Transaction,
+  ): Promise<ApplySignalResult & { id: number }> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await applyOnce(signal, conn);
+      } catch (e: any) {
+        if (e?.code !== UNIQUE_VIOLATION || attempt >= 3) throw e;
+      }
+    }
   }
 
   return {
@@ -287,6 +328,7 @@ export function createSpendStore(knex: Knex): SpendStore {
            requested_margin_pct = EXCLUDED.requested_margin_pct,
            justification = EXCLUDED.justification,
            created_at = EXCLUDED.created_at
+         WHERE spend_threshold_requests.requester_email = EXCLUDED.requester_email
          RETURNING id, (xmax <> 0) AS updated`,
         [
           r.projectId,
@@ -298,7 +340,18 @@ export function createSpendStore(knex: Knex): SpendStore {
           r.createdAt,
         ],
       );
-      return { id: Number(rows[0].id), updated: rows[0].updated === true };
+      if (rows.length === 0) {
+        // Another requester's request is pending (the WHERE of DO UPDATE kept it): report it, change nothing.
+        const pending = await knex('spend_threshold_requests')
+          .where({ project_id: r.projectId, status: 'PENDING' })
+          .first('id');
+        return { id: Number(pending.id), updated: false, conflict: true };
+      }
+      return {
+        id: Number(rows[0].id),
+        updated: rows[0].updated === true,
+        conflict: false,
+      };
     },
     async listThresholdRequests(filter = {}) {
       const q = knex('spend_threshold_requests').select('*').orderBy('id');
@@ -365,31 +418,27 @@ export function createSpendStore(knex: Knex): SpendStore {
     },
     async recordBudgetEvent(e) {
       const inserted = await knex('spend_budget_events')
-        .insert({
-          message_id: e.messageId,
-          project_id: e.projectId,
-          budget_id: e.budgetId,
-          cost_amount: e.costAmount,
-          budget_amount: e.budgetAmount,
-          threshold_pct: e.thresholdPct,
-          kind: e.kind,
-          received_at: e.receivedAt,
-        })
+        .insert(budgetEventRow(e))
         .onConflict('message_id')
         .ignore()
         .returning('message_id');
       return inserted.length > 0 ? 'inserted' : 'duplicate';
     },
     async applyAlertSignal(signal) {
-      // Two concurrent first signals both see no active row; the partial unique index rejects the second insert,
-      // which is retried and then finds the row (and locks it) as an update.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          return await applyOnce(signal);
-        } catch (e: any) {
-          if (e?.code !== UNIQUE_VIOLATION || attempt >= 3) throw e;
-        }
-      }
+      return applyWithRetry(signal, knex);
+    },
+    async recordBudgetNotification(e, signals) {
+      return knex.transaction(async trx => {
+        // A concurrent insert of the same message_id waits here until the first commits, then does nothing.
+        const inserted = await trx('spend_budget_events')
+          .insert(budgetEventRow(e))
+          .onConflict('message_id')
+          .ignore()
+          .returning('message_id');
+        if (inserted.length === 0) return 'duplicate' as const;
+        for (const signal of signals) await applyWithRetry(signal, trx);
+        return 'inserted' as const;
+      });
     },
     async getAlert(id) {
       const r = await knex('spend_alerts').where({ id }).first();

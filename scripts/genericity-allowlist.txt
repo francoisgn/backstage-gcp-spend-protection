@@ -30,3 +30,9 @@ gcp-project-id  plugins/*.test.ts  demo-explosion  # synthetic simulator scenari
 gcp-project-id  plugins/*.test.ts  p-cost  # synthetic test fixture project id
 gcp-project-id  plugins/*.test.ts  demo-project-003  # synthetic test fixture project id
 gcp-project-id  plugins/*.test.ts  demo-project-404  # synthetic id of a project that does not exist (404 test)
+gcp-project-id  plugins/*.test.ts  demo-project-004  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-005  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-race-001  # synthetic project id of a concurrency test
+gcp-project-id  plugins/*.test.ts  demo-race-002  # synthetic project id of a concurrency test
+gcp-project-id  plugins/*.test.ts  demo-push-001  # synthetic project id of a Pub/Sub transaction test
+gcp-project-id  plugins/*.test.ts  demo-push-002  # synthetic project id of a Pub/Sub transaction test
