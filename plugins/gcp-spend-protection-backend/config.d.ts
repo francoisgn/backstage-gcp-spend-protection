@@ -15,6 +15,26 @@ export interface Config {
       expectedAudience?: string;
       /** Service account e-mail configured on the push subscription (OIDC token `email`). */
       expectedServiceAccount?: string;
+      /** Topic the Cloud Billing budgets publish to: `projects/<project>/topics/<topic>`. */
+      topic?: string;
+    };
+    budgetSync?: {
+      /** Cron of the budget-sync job. Default every 10 minutes. */
+      scheduleCron?: string;
+    };
+    gitops?: {
+      /** Repository of the budget files, as gcp-core GitOps names it. Required in `gitops` mutation mode. */
+      repository?: string;
+      /** One file per project; must contain `{projectId}`. Default `gcp-spend-budgets/{projectId}.json`. */
+      pathTemplate?: string;
+      /** Target branch of the merge requests. Default: the repository's default branch, through gcp-core. */
+      baseBranch?: string;
+    };
+    notifications?: {
+      /** E-mail addresses told about exception requests (through gcp-core notifications). */
+      finopsRecipients?: string[];
+      /** Also record an ITSM event for each exception request (through gcp-core ITSM). Default false. */
+      itsm?: boolean;
     };
     billingExport?: {
       enabled?: boolean;

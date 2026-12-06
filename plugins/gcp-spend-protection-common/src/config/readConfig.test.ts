@@ -308,4 +308,68 @@ describe('readSpendProtectionConfig', () => {
       expect(r.config.environments['env-a'].allowedCapModes).toBe('soft_only');
     });
   });
+
+  it('reads the LOT-002 sections: budget topic, budget sync, GitOps target, notifications', () => {
+    const r = readSpendProtectionConfig({
+      pubsub: {
+        enabled: false,
+        topic: 'projects/demo-project-001/topics/spend-budgets',
+      },
+      budgetSync: { scheduleCron: '*/5 * * * *' },
+      gitops: {
+        repository: 'platform/budgets',
+        pathTemplate: 'budgets/{projectId}.json',
+        baseBranch: 'main',
+      },
+      notifications: {
+        finopsRecipients: ['FinOps@Example.com'],
+        itsm: true,
+      },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.issues).toEqual([]);
+    expect(r.config.pubsub.topic).toBe(
+      'projects/demo-project-001/topics/spend-budgets',
+    );
+    expect(r.config.budgetSync).toEqual({ scheduleCron: '*/5 * * * *' });
+    expect(r.config.gitops).toEqual({
+      repository: 'platform/budgets',
+      pathTemplate: 'budgets/{projectId}.json',
+      baseBranch: 'main',
+    });
+    expect(r.config.notifications).toEqual({
+      finopsRecipients: ['finops@example.com'],
+      itsm: true,
+    });
+  });
+
+  it('defaults the LOT-002 sections: sync every 10 minutes, one budget file per project, no recipient', () => {
+    const r = readSpendProtectionConfig({});
+    if (!r.configured) throw new Error();
+    expect(r.config.budgetSync).toEqual({ scheduleCron: '*/10 * * * *' });
+    expect(r.config.gitops).toEqual({
+      pathTemplate: 'gcp-spend-budgets/{projectId}.json',
+    });
+    expect(r.config.notifications).toEqual({
+      finopsRecipients: [],
+      itsm: false,
+    });
+    expect(r.config.pubsub.topic).toBeUndefined();
+  });
+
+  it('refuses a budget topic that is not projects/<p>/topics/<t>, and a path template without {projectId}', () => {
+    const r = readSpendProtectionConfig({
+      pubsub: { topic: 'spend-budgets' },
+      gitops: { repository: 'a/b', pathTemplate: 'budgets.json' },
+      notifications: { finopsRecipients: ['not-an-email'] },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.issues.map(i => i.path).sort()).toEqual([
+      'gcpSpendProtection.gitops.pathTemplate',
+      'gcpSpendProtection.notifications.finopsRecipients.0',
+      'gcpSpendProtection.pubsub.topic',
+    ]);
+    expect(r.config.gitops.repository).toBeUndefined();
+    expect(r.config.notifications.finopsRecipients).toEqual([]);
+  });
 });

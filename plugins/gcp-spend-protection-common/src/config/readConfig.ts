@@ -7,6 +7,8 @@ import { z } from 'zod';
 import {
   configBoolean,
   configNumber,
+  isValidEmail,
+  normalizeEmail,
 } from '@belayline/backstage-plugin-gcp-core-common';
 import type { GrowthConfig } from '../engine/growth';
 import type { PacingConfig } from '../engine/pacing';
@@ -34,7 +36,15 @@ export interface SpendProtectionConfig {
     enabled: boolean;
     expectedAudience?: string;
     expectedServiceAccount?: string;
+    /** Pub/Sub topic the Cloud Billing budgets publish to: `projects/<project>/topics/<topic>`. */
+    topic?: string;
   };
+  /** The budget-sync job (Cloud Billing budgets in `api` mode, merge requests in `gitops` mode). */
+  budgetSync: { scheduleCron: string };
+  /** Where `gitops` mode writes one budget file per project, through gcp-core GitOps. */
+  gitops: { repository?: string; pathTemplate: string; baseBranch?: string };
+  /** Who hears about exception requests: FinOps e-mails (lowercased), and an optional ITSM ticket. */
+  notifications: { finopsRecipients: string[]; itsm: boolean };
   billingExport: {
     enabled: boolean;
     bigqueryTable?: string;
@@ -151,6 +161,14 @@ const pubsubSchema = z
     enabled: bool(false),
     expectedAudience: z.string().min(1).optional(),
     expectedServiceAccount: z.string().min(1).optional(),
+    // https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets#NotificationsRule
+    topic: z
+      .string()
+      .regex(
+        /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/topics\/[A-Za-z][A-Za-z0-9\-_.~+%]{2,254}$/,
+        'must be projects/<project>/topics/<topic>',
+      )
+      .optional(),
   })
   .superRefine((p, ctx) => {
     if (!p.enabled) return;
@@ -191,6 +209,34 @@ const billingExportSchema = z
         message: 'is required when billingExport is enabled',
       });
   });
+
+const budgetSyncSchema = z.object({
+  scheduleCron: z.string().min(1).default('*/10 * * * *'),
+});
+
+const gitopsSchema = z.object({
+  repository: z.string().min(1).optional(),
+  pathTemplate: z
+    .string()
+    .min(1)
+    .refine(t => t.includes('{projectId}') && !t.startsWith('/'), {
+      message: 'must be a relative path containing {projectId}',
+    })
+    .default('gcp-spend-budgets/{projectId}.json'),
+  baseBranch: z.string().min(1).optional(),
+});
+
+const notificationsSchema = z.object({
+  finopsRecipients: z
+    .array(
+      z
+        .string()
+        .refine(isValidEmail, { message: 'must be an e-mail address' })
+        .transform(normalizeEmail),
+    )
+    .default([]),
+  itsm: bool(false),
+});
 
 const enforcementSchema = z.object({
   defaultProvider: z
@@ -253,6 +299,9 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     'growthDetection',
     'alerts',
     'enforcement',
+    'budgetSync',
+    'gitops',
+    'notifications',
   ];
   function parse<T>(key: string, schema: z.ZodType<T>, fallback: T): T {
     const value =
@@ -306,6 +355,16 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     z.object({ quietHoursToResolve: pos(48) }),
     { quietHoursToResolve: 48 },
   );
+  const budgetSync = parse('budgetSync', budgetSyncSchema, {
+    scheduleCron: '*/10 * * * *',
+  });
+  const gitops = parse('gitops', gitopsSchema, {
+    pathTemplate: 'gcp-spend-budgets/{projectId}.json',
+  });
+  const notifications = parse('notifications', notificationsSchema, {
+    finopsRecipients: [],
+    itsm: false,
+  });
   const enforcement = parse('enforcement', enforcementSchema, {
     defaultProvider: 'dry-run' as const,
   });
@@ -346,6 +405,9 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       currency,
       billingAccountId,
       pubsub,
+      budgetSync,
+      gitops,
+      notifications,
       billingExport,
       environments,
       pacing,
