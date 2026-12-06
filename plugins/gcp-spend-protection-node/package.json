@@ -1,0 +1,41 @@
+{
+  "name": "@belayline/backstage-plugin-gcp-spend-protection-node",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Backend extension points of the gcp-spend-protection plugin (enforcement and notification providers)",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/francoisgn/backstage-gcp-spend-protection",
+    "directory": "plugins/gcp-spend-protection-node"
+  },
+  "backstage": {
+    "role": "node-library",
+    "pluginId": "gcp-spend-protection",
+    "pluginPackages": [
+      "@belayline/backstage-plugin-gcp-spend-protection",
+      "@belayline/backstage-plugin-gcp-spend-protection-backend",
+      "@belayline/backstage-plugin-gcp-spend-protection-common",
+      "@belayline/backstage-plugin-gcp-spend-protection-node"
+    ]
+  },
+  "scripts": {
+    "build": "backstage-cli package build",
+    "lint": "backstage-cli package lint",
+    "test": "backstage-cli package test",
+    "clean": "backstage-cli package clean"
+  },
+  "dependencies": {
+    "@backstage/backend-plugin-api": "^1.12.0",
+    "@belayline/backstage-plugin-gcp-spend-protection-common": "workspace:^"
+  },
+  "devDependencies": {
+    "@backstage/cli": "^0.36.8",
+    "eslint": "^8.57.1"
+  }
+}

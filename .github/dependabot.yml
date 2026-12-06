@@ -1,0 +1,42 @@
+# Actions pinned by SHA (.harness/docs/CI-BUDGET.md §3): Dependabot updates them, grouped, one PR per week.
+# Security updates stay on: they are separate from these version updates and are not limited by the groups.
+# cooldown: version updates wait 7 days after a release, so a malicious or broken publish has time to be pulled
+# (https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file#cooldown);
+# it does not delay security updates.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels: ["dependencies"]
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "CI"
+
+  # Yarn workspace (root package.json and yarn.lock, ADR 0001).
+  # @backstage/* is ignored on purpose: Backstage releases are upgraded together with `yarn backstage-cli versions:bump`
+  # (https://backstage.io/docs/getting-started/keeping-backstage-updated), never package by package.
+  # Side effect: ignore rules also suppress Dependabot security PRs for these packages; their CVEs surface through
+  # the weekly Trivy scan (harness.yml › security) and are fixed by a versions:bump.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels: ["dependencies"]
+    ignore:
+      - dependency-name: "@backstage/*"
+      - dependency-name: "@backstage-community/*"
+    # Every package not ignored above: minor and patch in one PR a week, majors one PR each (outside the group).
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "deps"

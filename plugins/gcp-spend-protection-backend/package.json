@@ -1,0 +1,59 @@
+{
+  "name": "@belayline/backstage-plugin-gcp-spend-protection-backend",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Backend of the gcp-spend-protection plugin (New Backend System): budgets, alerts, reversible caps",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/francoisgn/backstage-gcp-spend-protection",
+    "directory": "plugins/gcp-spend-protection-backend"
+  },
+  "backstage": {
+    "role": "backend-plugin",
+    "pluginId": "gcp-spend-protection",
+    "pluginPackages": [
+      "@belayline/backstage-plugin-gcp-spend-protection",
+      "@belayline/backstage-plugin-gcp-spend-protection-backend",
+      "@belayline/backstage-plugin-gcp-spend-protection-common",
+      "@belayline/backstage-plugin-gcp-spend-protection-node"
+    ]
+  },
+  "scripts": {
+    "build": "backstage-cli package build",
+    "lint": "backstage-cli package lint",
+    "test": "backstage-cli package test",
+    "clean": "backstage-cli package clean"
+  },
+  "configSchema": "config.d.ts",
+  "files": [
+    "dist",
+    "config.d.ts",
+    "migrations"
+  ],
+  "dependencies": {
+    "@backstage/backend-plugin-api": "^1.12.0",
+    "@backstage/errors": "^1.4.0",
+    "@belayline/backstage-plugin-gcp-spend-protection-common": "workspace:^",
+    "@belayline/backstage-plugin-gcp-spend-protection-node": "workspace:^",
+    "express": "^4.22.1",
+    "express-promise-router": "^4.1.0",
+    "google-auth-library": "^9.15.1",
+    "knex": "^3.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@backstage/backend-test-utils": "^1.12.0",
+    "@backstage/cli": "^0.36.8",
+    "@types/express": "^4.17.25",
+    "@types/supertest": "^7.2.1",
+    "eslint": "^8.57.1",
+    "pg": "^8.11.3",
+    "supertest": "^7.3.2"
+  }
+}

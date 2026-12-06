@@ -1,0 +1,76 @@
+export interface Config {
+  /** gcp-spend-protection plugin (docs: templates/app-config.example.yaml). */
+  gcpSpendProtection?: {
+    /** shadow (default: every external write is logged and audited as shadow_skip) or active. */
+    mode?: 'shadow' | 'active';
+    /** api: Cloud Billing Budgets API directly; gitops: a merge/pull request through gcp-core. */
+    mutationMode?: 'api' | 'gitops';
+    /** ISO 4217 currency of the billing account (amounts are never converted). */
+    currency?: string;
+    /** Cloud Billing account id, read from an environment variable in the adopter's config. */
+    billingAccountId?: string;
+    pubsub?: {
+      enabled?: boolean;
+      /** Audience configured on the push subscription (OIDC token `aud`). */
+      expectedAudience?: string;
+      /** Service account e-mail configured on the push subscription (OIDC token `email`). */
+      expectedServiceAccount?: string;
+    };
+    billingExport?: {
+      enabled?: boolean;
+      /** `<project>.<dataset>.<table>` of the standard usage cost export. */
+      bigqueryTable?: string;
+      location?: string;
+      scanScheduleCron?: string;
+      /** Safety cap per query, in bytes, as a string. */
+      maxBytesBilled?: string;
+    };
+    /** Policy per environment; the environment names are adopter values. */
+    environments?: {
+      [name: string]: {
+        defaultThreshold?: number;
+        minSelfServiceThreshold?: number;
+        maxSelfServiceThreshold?: number;
+        allowHardCap?: boolean;
+        allowedCapModes?: 'soft_only' | 'soft_or_hard' | 'hard_admin_only';
+        defaultHardCapMarginPct?: number;
+        maxHardCapMarginPct?: number;
+      };
+    };
+    pacing?: {
+      enabled?: boolean;
+      mode?: 'proportional' | 'weekly';
+      multiplier?: number;
+      maxWeeklySharePct?: number;
+      minCostFloor?: number;
+    };
+    growthDetection?: {
+      baselineDays?: number;
+      minBaselineDays?: number;
+      minCost24h?: number;
+      criticalMinCost24h?: number;
+      criticalGrowthFactor?: number;
+      warningGrowthFactor?: number;
+      infoGrowthFactor?: number;
+      minRobustZ?: number;
+      criticalDoublingHours?: number;
+      baselineFloor?: number;
+    };
+    alerts?: {
+      /** Hours without a new signal after which an alert is resolved (default 48). */
+      quietHoursToResolve?: number;
+    };
+    enforcement?: {
+      defaultProvider?:
+        | 'gcp-native-spend-cap'
+        | 'reversible-workload-stop'
+        | 'webhook'
+        | 'dry-run';
+      webhook?: {
+        url?: string;
+        /** @visibility secret */
+        bearerToken?: string;
+      };
+    };
+  };
+}

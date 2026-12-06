@@ -1,0 +1,61 @@
+{
+  "name": "@belayline/backstage-plugin-gcp-spend-protection",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Frontend of the gcp-spend-protection plugin (new frontend system, legacy export)",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/francoisgn/backstage-gcp-spend-protection",
+    "directory": "plugins/gcp-spend-protection"
+  },
+  "backstage": {
+    "role": "frontend-plugin",
+    "pluginId": "gcp-spend-protection",
+    "pluginPackages": [
+      "@belayline/backstage-plugin-gcp-spend-protection",
+      "@belayline/backstage-plugin-gcp-spend-protection-backend",
+      "@belayline/backstage-plugin-gcp-spend-protection-common",
+      "@belayline/backstage-plugin-gcp-spend-protection-node"
+    ]
+  },
+  "scripts": {
+    "build": "backstage-cli package build",
+    "lint": "backstage-cli package lint",
+    "test": "backstage-cli package test",
+    "clean": "backstage-cli package clean"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "package.json": [
+        "package.json"
+      ]
+    }
+  },
+  "dependencies": {
+    "@backstage/frontend-plugin-api": "^1.0.0",
+    "@belayline/backstage-plugin-gcp-spend-protection-common": "workspace:^"
+  },
+  "peerDependencies": {
+    "react": "^18.0.0",
+    "react-dom": "^18.0.0",
+    "react-router-dom": "^6.30.2 || ^7.18.3"
+  },
+  "devDependencies": {
+    "@backstage/cli": "^0.36.8",
+    "eslint": "^8.57.1",
+    "react": "^18.0.2",
+    "react-dom": "^18.0.2",
+    "react-router-dom": "^7.18.6"
+  }
+}
