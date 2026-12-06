@@ -52,11 +52,9 @@ export function createPushRouter(deps: PushDeps): express.Router {
     const verdict = await deps.verify(req.header('authorization'));
     if (!verdict.ok) {
       deps.logger.warn(`Refused a budget push request: ${verdict.reason}`);
-      res
-        .status(401)
-        .json({
-          error: { code: 'UNAUTHENTICATED', message: 'invalid push token' },
-        });
+      res.status(401).json({
+        error: { code: 'UNAUTHENTICATED', message: 'invalid push token' },
+      });
       return;
     }
     const body = pushBodySchema.safeParse(req.body);
