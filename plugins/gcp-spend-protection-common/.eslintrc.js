@@ -3,12 +3,12 @@
 const boundary = require('../../scripts/eslint-import-boundary.cjs');
 
 module.exports = boundary(__dirname, [
-  '@belayline/backstage-plugin-gcp-spend-protection',
-  '@belayline/backstage-plugin-gcp-spend-protection/**',
-  '@belayline/backstage-plugin-gcp-spend-protection-backend',
-  '@belayline/backstage-plugin-gcp-spend-protection-backend/**',
-  '@belayline/backstage-plugin-gcp-spend-protection-node',
-  '@belayline/backstage-plugin-gcp-spend-protection-node/**',
+  '@gcp-backstage/backstage-plugin-gcp-spend-protection',
+  '@gcp-backstage/backstage-plugin-gcp-spend-protection/**',
+  '@gcp-backstage/backstage-plugin-gcp-spend-protection-backend',
+  '@gcp-backstage/backstage-plugin-gcp-spend-protection-backend/**',
+  '@gcp-backstage/backstage-plugin-gcp-spend-protection-node',
+  '@gcp-backstage/backstage-plugin-gcp-spend-protection-node/**',
   '@backstage/backend-*',
   '@backstage/backend-*/**',
   '@backstage/plugin-*',

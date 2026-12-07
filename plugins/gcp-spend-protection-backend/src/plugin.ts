@@ -8,14 +8,14 @@ import {
   createDatabaseAuditLog,
   createUserIdentityResolver,
   gcpCoreServiceRef,
-} from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   DEFAULT_PACING_CONFIG,
   GCP_SPEND_PROTECTION_CONFIG_ROOT,
   GCP_SPEND_PROTECTION_PLUGIN_ID,
   gcpSpendPermissions,
   readSpendProtectionConfig,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import Router from 'express-promise-router';
 import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
 import { ALERT_RESOLVE_JOB, runAlertResolution } from './alerts/resolveJob';

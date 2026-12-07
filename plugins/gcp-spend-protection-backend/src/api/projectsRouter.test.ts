@@ -2,14 +2,14 @@ import { mockServices } from '@backstage/backend-test-utils';
 import {
   createInMemoryAuditLog,
   createSimulatedProjectAccessResolver,
-} from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   DEFAULT_GROWTH_CONFIG,
   DEFAULT_PACING_CONFIG,
   gcpSpendAdminManagePermission,
   gcpSpendProjectConfigurePermission,
   gcpSpendProjectReadPermission,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import express from 'express';
 import request from 'supertest';
 import type { ProjectPolicy, StoredAlert } from '../store/SpendStore';

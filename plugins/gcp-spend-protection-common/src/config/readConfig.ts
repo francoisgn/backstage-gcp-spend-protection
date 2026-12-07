@@ -9,7 +9,7 @@ import {
   configNumber,
   isValidEmail,
   normalizeEmail,
-} from '@belayline/backstage-plugin-gcp-core-common';
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { GrowthConfig } from '../engine/growth';
 import type { PacingConfig } from '../engine/pacing';
 import type { EnvironmentPolicy } from '../engine/guardrails';

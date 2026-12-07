@@ -1,13 +1,14 @@
 import { mockServices } from '@backstage/backend-test-utils';
 import {
+  AuditAfterWriteError,
   createInMemoryAuditLog,
   createSimulatedGitOpsProvider,
-} from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   budgetFileSchema,
   readSpendProtectionConfig,
   SpendProtectionConfig,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { Knex } from 'knex';
 import { applyMigrations } from '../store/migrations';
 import { createOutboxStore, OutboxStore } from '../store/OutboxStore';
@@ -513,6 +514,31 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
       ).toBe('AWAITING_MERGE');
     });
+
+    it("gitops: gcp-core's own audit failing after it opened the change request keeps it, counted, never opened twice", async () => {
+      await savePolicy('demo-project-001', 500, T0);
+      const { base, gitops } = deps({
+        config: config({ mutationMode: 'gitops' }),
+      });
+      // gcp-core wraps every GitOps provider in its shadow boundary: when its audit log (overrides.audit) fails after
+      // the write, it throws AuditAfterWriteError carrying the opened change request.
+      const open = gitops.openChangeRequest.bind(gitops);
+      gitops.openChangeRequest = async input => {
+        throw new AuditAfterWriteError(
+          'gcpcore.gitops.change_request.open',
+          await open(input),
+        );
+      };
+      expect(await runBudgetSync(base)).toMatchObject({
+        failed: 0,
+        auditFailures: 1,
+      });
+      await runBudgetSync({ ...base, now: () => at(30) });
+      expect(gitops.requests).toHaveLength(1);
+      expect(
+        (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
+      ).toBe('AWAITING_MERGE');
+    });
   });
 
   describe('mutationMode: gitops', () => {
@@ -537,6 +563,9 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       expect(gitops.requests[0]).toMatchObject({
         repository: 'platform/budgets',
         actorEmail: 'owner@example.com',
+        // gcp-core keeps a trusted project id intact in the title, commit message and description.
+        projectId: 'demo-project-001',
+        title: 'Budget of demo-project-001: 500 EUR',
       });
       const [state] = await outbox.budgetSyncStates(['demo-project-001']);
       expect(state.status).toBe('AWAITING_MERGE');

@@ -6,7 +6,7 @@
 import {
   AuditLog,
   createDatabaseAuditLog,
-} from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import { AUDIT_TABLE } from './migrations';
 import { createOutboxStore, OutboxStore } from './OutboxStore';

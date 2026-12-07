@@ -3,7 +3,7 @@
  * several backend instances, one run at a time; an instance that finds the lock taken skips its run.
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
-import { withAdvisoryLock } from '@belayline/backstage-plugin-gcp-core-node';
+import { withAdvisoryLock } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 
 export function createLockedTask<T>(options: {

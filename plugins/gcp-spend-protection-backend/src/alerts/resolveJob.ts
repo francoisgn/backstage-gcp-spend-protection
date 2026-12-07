@@ -5,7 +5,7 @@
  */
 import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
-import { monthProgress } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { monthProgress } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type { SpendStore } from '../store/SpendStore';
 
 export const ALERT_RESOLVE_JOB = 'alert-resolve';

@@ -3,7 +3,7 @@
  * the FinOps notification of exception requests. Both are retried with a growing delay; nothing is lost when Google,
  * the Git host or the mail provider is down.
  */
-import type { GitOpsChangeRequestRef } from '@belayline/backstage-plugin-gcp-core-common';
+import type { GitOpsChangeRequestRef } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { Knex } from 'knex';
 
 export type BudgetSyncStatus =

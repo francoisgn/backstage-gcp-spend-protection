@@ -6,7 +6,7 @@
  */
 import { useId, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
-import { hardCapAmount } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { PolicyChange, ProjectSpend, SpendSettings } from '../api/types';
 import { formatMoney, guardrailMessage, hardCapImpact } from './view';

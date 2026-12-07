@@ -14,7 +14,7 @@ import { LoggerService } from '@backstage/backend-plugin-api';
 import type {
   GcpItsmHook,
   NotificationProvider,
-} from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { OutboxStore } from '../store/OutboxStore';
 import type { SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
@@ -66,6 +66,7 @@ export async function runRequestNotifications(
       let itsmRecorded = r.itsmRecorded;
       // ok: no channel failed; done: every configured channel delivered.
       let ok = true;
+      let mayMail = true;
       let done =
         deps.settings.itsm || deps.settings.finopsRecipients.length > 0;
       try {
@@ -82,13 +83,23 @@ export async function runRequestNotifications(
               requestedCapMode: r.requestedCapMode,
             },
           });
-          if (t.status === 'failed') ok = false;
+          if (t.status === 'failed') {
+            ok = false;
+            deps.logger.warn(
+              `${SPEND_NOTIFY_JOB}: ITSM event of request ${r.id} failed: ${
+                t.error ?? 'unknown'
+              }`,
+            );
+          }
           if (t.status === 'recorded') itsmRecorded = true;
           else done = false;
           ticketKey = t.ticketKey ?? null;
           ticketUrl = t.ticketUrl ?? null;
+          // The mail waits for the ticket on a failure that a retry can clear; an event gcp-core refuses as invalid
+          // (INVALID_REQUEST) never gets one, so the mail goes out without it and only the event is retried.
+          mayMail = t.status !== 'failed' || t.error === 'INVALID_REQUEST';
         }
-        if (ok && !mailSent && deps.settings.finopsRecipients.length > 0) {
+        if (mayMail && !mailSent && deps.settings.finopsRecipients.length > 0) {
           const ticket = ticketKey ? `\nTicket: ${ticketKey}` : '';
           const sent = await deps.notifications.send({
             to: deps.settings.finopsRecipients,
@@ -98,7 +109,14 @@ export async function runRequestNotifications(
             topic: 'spend.exception',
             severity: 'normal',
           });
-          if (sent.status === 'failed') ok = false;
+          if (sent.status === 'failed') {
+            ok = false;
+            deps.logger.warn(
+              `${SPEND_NOTIFY_JOB}: mail of request ${r.id} failed: ${
+                sent.error ?? 'unknown'
+              }`,
+            );
+          }
           if (sent.status === 'sent') mailSent = true;
           else done = false;
         }

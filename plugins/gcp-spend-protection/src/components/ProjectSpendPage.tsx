@@ -11,7 +11,7 @@ import {
   EmptyState,
   ShadowModeBadge,
   StatusChip,
-} from '@belayline/backstage-plugin-gcp-core-react';
+} from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { MyRequest, ProjectSpend, SpendSettings } from '../api/types';
 import { PolicyDrawer } from './PolicyDrawer';

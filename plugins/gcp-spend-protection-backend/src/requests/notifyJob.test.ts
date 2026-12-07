@@ -2,7 +2,7 @@ import { mockServices } from '@backstage/backend-test-utils';
 import {
   createSimulatedItsmHook,
   createSimulatedNotificationProvider,
-} from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import { applyMigrations } from '../store/migrations';
 import { createOutboxStore, OutboxStore } from '../store/OutboxStore';
@@ -137,6 +137,57 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     await runRequestNotifications({ ...base, now: () => at(30) });
     expect(notifications.outbox).toHaveLength(1);
     expect(notifications.outbox[0].text).toContain('SIM-1');
+  });
+
+  it('an ITSM event refused as invalid (INVALID_REQUEST, never accepted on a retry) does not hold the mail back: sent once, logged, the event retried', async () => {
+    const { id } = await request();
+    const logger = mockServices.logger.mock();
+    const { base, notifications, itsm } = deps({ logger });
+    const record = itsm.recordEvent.bind(itsm);
+    let refused = true;
+    itsm.recordEvent = async e =>
+      refused ? { status: 'failed', error: 'INVALID_REQUEST' } : record(e);
+    expect(await runRequestNotifications(base)).toMatchObject({
+      status: 'failed',
+      notified: 0,
+      failed: 1,
+    });
+    expect(notifications.outbox).toHaveLength(1);
+    expect(notifications.outbox[0].text).not.toContain('Ticket:');
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        new RegExp(`ITSM event of request ${id} failed: INVALID_REQUEST`),
+      ),
+    );
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.notified_at).toBeNull();
+    refused = false;
+    expect(
+      await runRequestNotifications({ ...base, now: () => at(30) }),
+    ).toMatchObject({ notified: 1 });
+    expect(itsm.events).toHaveLength(1);
+    expect(notifications.outbox).toHaveLength(1);
+  });
+
+  it('a failed mail is logged with its code, never its text', async () => {
+    await request();
+    const logger = mockServices.logger.mock();
+    const { base, notifications } = deps({
+      logger,
+      settings: { finopsRecipients: ['finops@example.com'], itsm: false },
+    });
+    notifications.send = async () => ({
+      status: 'failed',
+      provider: 'smtp',
+      error: 'UNAVAILABLE',
+    });
+    expect(await runRequestNotifications(base)).toMatchObject({ failed: 1 });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('mail of request'),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('failed: UNAVAILABLE'),
+    );
   });
 
   const skippingNotifications = () => {

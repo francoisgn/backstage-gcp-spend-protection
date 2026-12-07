@@ -13,13 +13,17 @@
  * unrecorded one stays open and is named in the log).
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
-import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
+import {
+  GcpCoreError,
+  GitOpsChangeResult,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   AuditLog,
   GcpGitOpsProvider,
+  isAuditAfterWriteError,
   replaceFileMutation,
   stableJson,
-} from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   billingAccountIdOf,
   budgetIsOwnedBy,
@@ -29,7 +33,7 @@ import {
   buildBudget,
   buildBudgetFile,
   SpendProtectionConfig,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type {
   BudgetSyncOutcome,
   BudgetSyncState,
@@ -360,17 +364,32 @@ async function syncGitOps(
       actor: ACTOR,
       audit: deps.audit,
       details: { amount: target.amount, currency: target.currency, path },
-      write: () =>
-        deps.gitops.openChangeRequest({
-          repository,
-          baseBranch,
-          // One branch per attempt: gcp-core refuses an existing branch.
-          branch: `gcp-spend/${target.projectId}-${deps.now().getTime()}`,
-          title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
-          description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
-          mutations: [replaceFileMutation(path, content)],
-          actorEmail: policy.updatedBy,
-        }),
+      write: async () => {
+        try {
+          return await deps.gitops.openChangeRequest({
+            repository,
+            baseBranch,
+            // One branch per attempt: gcp-core refuses an existing branch.
+            branch: `gcp-spend/${target.projectId}-${deps.now().getTime()}`,
+            title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
+            description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
+            mutations: [replaceFileMutation(path, content)],
+            actorEmail: policy.updatedBy,
+            // Checked by gcp-core, then kept intact in the title, commit message and description.
+            projectId: target.projectId,
+          });
+        } catch (e) {
+          // gcp-core audits the provider's write in its own log (`gcpcore.gitops.change_request.open`, overrides.audit)
+          // and throws AuditAfterWriteError when that row fails after the request was opened: the request exists,
+          // so it is kept (never opened twice) and the missing row is counted like this plugin's own.
+          if (!isAuditAfterWriteError(e)) throw e;
+          deps.logger.error(
+            `gcp-core audit row of the change request of ${target.projectId} not written after it was opened`,
+          );
+          deps.auditFailures.n++;
+          return e.result as GitOpsChangeResult;
+        }
+      },
     });
     if (!result.executed) return { status: 'SHADOW' };
     const opened = result.result;

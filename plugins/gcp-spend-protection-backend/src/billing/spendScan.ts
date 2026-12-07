@@ -4,17 +4,17 @@
  * the export freshness. Stale alerts are resolved by their own job (`alert-resolve`), so BUDGET alerts also resolve
  * without a billing export. The caller holds the advisory lock.
  */
-import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
-import type { BigQueryReader } from '@belayline/backstage-plugin-gcp-core-node';
+import type { BigQueryReader } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   AlertSignal,
   detectGrowth,
   evaluatePacing,
   monthProgress,
   SpendProtectionConfig,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type { SpendStore } from '../store/SpendStore';
 import { buildCostQueries, MAX_RESULT_ROWS } from './queries';
 

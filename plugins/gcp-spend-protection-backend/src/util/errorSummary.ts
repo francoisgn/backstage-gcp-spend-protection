@@ -1,4 +1,4 @@
-import { safeErrorSummary } from '@belayline/backstage-plugin-gcp-core-common';
+import { safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 
 /**
  * What a job run, an audit row or a log line may say about an error (SUITE.md §5: no raw provider text): the suite

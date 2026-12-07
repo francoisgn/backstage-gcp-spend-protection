@@ -1,7 +1,7 @@
 // New frontend system (packages/app/src/App.tsx): add the plugin to the features of createApp. It brings the page
 // /gcp-spend (self-service spend, configuration drawer, exception requests) and its API client.
 import { createApp } from '@backstage/frontend-defaults';
-import gcpSpendProtectionPlugin from '@belayline/backstage-plugin-gcp-spend-protection';
+import gcpSpendProtectionPlugin from '@gcp-backstage/backstage-plugin-gcp-spend-protection';
 
 export default createApp({
   features: [gcpSpendProtectionPlugin],
@@ -9,7 +9,7 @@ export default createApp({
 
 // Legacy frontend system (packages/app/src/App.tsx): register the legacy plugin's API by routing its page.
 //
-//   import { GcpSpendProtectionPage } from '@belayline/backstage-plugin-gcp-spend-protection';
+//   import { GcpSpendProtectionPage } from '@gcp-backstage/backstage-plugin-gcp-spend-protection';
 //
 //   <Route path="/gcp-spend" element={<GcpSpendProtectionPage />} />
 //

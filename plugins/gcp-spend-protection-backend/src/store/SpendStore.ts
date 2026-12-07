@@ -10,7 +10,7 @@ import {
   resolveIfStale,
   SignalType,
   SpendAlert,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { Knex } from 'knex';
 
 /** A project's spend policy (spec §6.1 `spend_project_policies`). */

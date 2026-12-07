@@ -414,4 +414,21 @@ describe('readSpendProtectionConfig', () => {
     expect(r.config.gitops.repository).toBeUndefined();
     expect(r.config.notifications.finopsRecipients).toEqual([]);
   });
+
+  it("checks recipients with gcp-core's one e-mail format: a host without a top-level domain or a local part starting with a dot is refused", () => {
+    const r = readSpendProtectionConfig({
+      notifications: {
+        finopsRecipients: [
+          'finops@localhost',
+          '.finops@example.com',
+          "o'brien@example.com",
+        ],
+      },
+    });
+    if (!r.configured) throw new Error();
+    expect(r.issues.map(i => i.path).sort()).toEqual([
+      'gcpSpendProtection.notifications.finopsRecipients.0',
+      'gcpSpendProtection.notifications.finopsRecipients.1',
+    ]);
+  });
 });

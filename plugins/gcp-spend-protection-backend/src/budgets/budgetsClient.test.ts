@@ -1,6 +1,6 @@
-import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
-import type { GcpHttpClient } from '@belayline/backstage-plugin-gcp-core-node';
-import { buildBudget } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import type { GcpHttpClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { buildBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import {
   createGoogleBudgetsClient,
   createSimulatedBudgetsClient,

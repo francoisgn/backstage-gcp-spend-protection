@@ -2,7 +2,7 @@ import { Knex } from 'knex';
 import {
   AlertSignal,
   alertDedupKey,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { applyMigrations } from './migrations';
 import { createSpendStore, SpendStore } from './SpendStore';
 import { createTestDatabase, describeWithPostgres } from './testDatabase';

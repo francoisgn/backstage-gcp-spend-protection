@@ -41,7 +41,7 @@ workload stop, quota override) with a safety margin. Shadow mode by default. Sta
 
 Source: [docs/diagrams/architecture.json](docs/diagrams/architecture.json) (Excalidraw,
 [.excalidraw](docs/diagrams/architecture.excalidraw)). Decisions: [docs/adr/](docs/adr/README.md). Four packages:
-`@belayline/backstage-plugin-gcp-spend-protection` (frontend), `-backend`, `-common` (contracts and pure engines),
+`@gcp-backstage/backstage-plugin-gcp-spend-protection` (frontend), `-backend`, `-common` (contracts and pure engines),
 `-node` (enforcement and notification extension points).
 
 ## Progress

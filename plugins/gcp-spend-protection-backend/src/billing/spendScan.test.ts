@@ -1,9 +1,9 @@
 import { mockServices } from '@backstage/backend-test-utils';
-import { createSimulatedBigQueryReader } from '@belayline/backstage-plugin-gcp-core-node';
+import { createSimulatedBigQueryReader } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   readSpendProtectionConfig,
   SpendProtectionConfig,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { Knex } from 'knex';
 import { applyMigrations } from '../store/migrations';
 import { createSpendStore, SpendStore } from '../store/SpendStore';

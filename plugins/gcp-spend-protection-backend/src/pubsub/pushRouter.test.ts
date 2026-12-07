@@ -1,7 +1,7 @@
 import { mockServices } from '@backstage/backend-test-utils';
 import express from 'express';
 import request from 'supertest';
-import type { CloudBillingBudget } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { createSimulatedBudgetsClient } from '../budgets/budgetsClient';
 import { createPushRouter, PushDeps } from './pushRouter';
 

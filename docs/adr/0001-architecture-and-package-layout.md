@@ -19,9 +19,9 @@ Facts (read 2026-12-06):
 - Package roles `frontend-plugin`, `backend-plugin`, `common-library`, `node-library`
   ([Build system](https://backstage.io/docs/tooling/cli/build-system)); names `<prefix>-plugin-<pluginId>`,
   `-backend`, `-common`, `-node` ([Package metadata](https://backstage.io/docs/tooling/package-metadata)).
-- SUITE.md §2–§3: scope `@belayline`, Backstage 1.57.4, New Backend System only, new frontend system plus a legacy
-  `createPlugin` export, PostgreSQL 16, Zod on every payload, gcp-core consumed as a Yarn git dependency pinned to a
-  commit until npm publication.
+- SUITE.md §2–§3: scope `@gcp-backstage` (decision G4, which replaced `@belayline`), Backstage 1.57.4, New Backend
+  System only, new frontend system plus a legacy `createPlugin` export, PostgreSQL 16, Zod on every payload, gcp-core
+  consumed as a Yarn git dependency pinned to a commit until npm publication.
 
 ## Options
 
@@ -35,7 +35,7 @@ Facts (read 2026-12-06):
 
 ## Decision
 
-- Packages: `@belayline/backstage-plugin-gcp-spend-protection` (frontend), `-backend`, `-common`, `-node`; plugin id
+- Packages: `@gcp-backstage/backstage-plugin-gcp-spend-protection` (frontend), `-backend`, `-common`, `-node`; plugin id
   `gcp-spend-protection`, configuration root `gcpSpendProtection`, permissions `gcp.spend.*` (spec §3.1).
 - Import boundaries are enforced by ESLint (`scripts/eslint-import-boundary.cjs`, each package's `.eslintrc.js`): the
   frontend never imports the backend or `-node`; `-common` imports no Backstage backend or frontend package.

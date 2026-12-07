@@ -6,7 +6,7 @@
  * Net cost = cost + sum of credit amounts, as in the official example queries (credits are shown as negative
  * amounts there). The table name comes from configuration only and is validated: identifiers cannot be bound.
  */
-import type { BigQueryQuery } from '@belayline/backstage-plugin-gcp-core-node';
+import type { BigQueryQuery } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 
 const TABLE =
   /^[a-z][a-z0-9-]{4,28}[a-z0-9](?::[a-z0-9-]+)?\.[A-Za-z0-9_]{1,1024}\.[A-Za-z0-9_]{1,1024}$/;

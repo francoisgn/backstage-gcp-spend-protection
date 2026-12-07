@@ -1,5 +1,5 @@
 import { createApiRef } from '@backstage/frontend-plugin-api';
-import { GCP_SPEND_PROTECTION_PLUGIN_ID } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { GCP_SPEND_PROTECTION_PLUGIN_ID } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type {
   MyRequest,
   PolicyChange,

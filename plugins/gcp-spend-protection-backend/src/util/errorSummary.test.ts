@@ -1,4 +1,4 @@
-import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { errorSummary } from './errorSummary';
 
 describe('errorSummary', () => {

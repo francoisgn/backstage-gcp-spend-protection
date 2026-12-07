@@ -1,4 +1,4 @@
-import { isSuitePermissionName } from '@belayline/backstage-plugin-gcp-core-common';
+import { isSuitePermissionName } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   gcpSpendAdminManagePermission,
   gcpSpendPermissions,

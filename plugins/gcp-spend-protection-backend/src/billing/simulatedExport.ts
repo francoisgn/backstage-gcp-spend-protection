@@ -2,11 +2,11 @@
  * Simulated billing export for the dev app and tests (SUITE.md §5 "Simulators"): handlers for gcp-core's
  * `createSimulatedBigQueryReader` that answer the four queries of `queries.ts` from the seeded cost simulator.
  */
-import type { BigQueryParam } from '@belayline/backstage-plugin-gcp-core-node';
+import type { BigQueryParam } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   simulateProjectCosts,
   SimulationScenario,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 
 const DAY = 86_400_000;
 

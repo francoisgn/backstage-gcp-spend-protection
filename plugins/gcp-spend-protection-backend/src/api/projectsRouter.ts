@@ -14,8 +14,8 @@ import {
   ProjectAccessLevel,
   ScopedGcpProject,
   toErrorBody,
-} from '@belayline/backstage-plugin-gcp-core-common';
-import type { GcpProjectAccessResolver } from '@belayline/backstage-plugin-gcp-core-node';
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import type { GcpProjectAccessResolver } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   EnvironmentPolicy,
   evaluatePacing,
@@ -25,7 +25,7 @@ import {
   gcpSpendProjectReadPermission,
   monthProgress,
   PacingConfig,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';

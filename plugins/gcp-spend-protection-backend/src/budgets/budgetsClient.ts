@@ -17,9 +17,9 @@
  * `CONFLICT`, which the budget-sync job retries once; any other error fails the project's sync and is retried later.
  * Billing accounts are never unlinked from projects: this client has no such call (ADR 0003).
  */
-import { GcpCoreError } from '@belayline/backstage-plugin-gcp-core-common';
-import type { GcpHttpClient } from '@belayline/backstage-plugin-gcp-core-node';
-import type { CloudBillingBudget } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import type { GcpHttpClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 
 export interface BudgetsClient {
   /** The budget, or undefined when it no longer exists (deleted outside the plugin). */

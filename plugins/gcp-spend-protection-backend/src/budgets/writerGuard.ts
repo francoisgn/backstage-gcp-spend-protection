@@ -3,8 +3,8 @@
  * shadow mode) must not write them to a simulator, where the adopter would believe budgets exist. The backend refuses
  * to start and names the gcp-core key to set.
  */
-import type { GcpCoreSettings } from '@belayline/backstage-plugin-gcp-core-node';
-import type { SpendProtectionConfig } from '@belayline/backstage-plugin-gcp-spend-protection-common';
+import type { GcpCoreSettings } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import type { SpendProtectionConfig } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 
 export function assertBudgetWritersAreReal(
   config: Pick<SpendProtectionConfig, 'mode' | 'mutationMode'>,

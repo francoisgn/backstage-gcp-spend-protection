@@ -28,7 +28,7 @@ import {
   budgetNotificationToSignals,
   parseBudgetNotification,
   projectIdFromBudgetDisplayName,
-} from '@belayline/backstage-plugin-gcp-spend-protection-common';
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';

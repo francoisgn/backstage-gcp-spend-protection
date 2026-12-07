@@ -81,8 +81,8 @@ account (read only) for `pubsub.verifyBudget` (phase 5); **stop and ask** before
 
 ## Phase 4. Install and configure the Backstage packages
 
-1. Add `@belayline/backstage-plugin-gcp-spend-protection-backend` to the backend and
-   `@belayline/backstage-plugin-gcp-spend-protection` to the app (`templates/backend-wiring.ts`,
+1. Add `@gcp-backstage/backstage-plugin-gcp-spend-protection-backend` to the backend and
+   `@gcp-backstage/backstage-plugin-gcp-spend-protection` to the app (`templates/backend-wiring.ts`,
    `templates/frontend-wiring.tsx`: the new frontend system feature, or `GcpSpendProtectionPage` routed at
    `/gcp-spend` in a legacy app). The packages are not published to npm yet (`docs/DECISIONS.md` ›
    `npm.publication`): consume them as a git dependency pinned to a commit. The backend needs PostgreSQL (its Knex
@@ -156,8 +156,11 @@ writes), opens a new one.
   leaves that budget untouched and creates the project's own);
   with `mutationMode: gitops` it opens one change request (state `AWAITING_MERGE`, then `SYNCED` once merged,
   `REFUSED` once closed without merge; a GitOps provider error is `FAILED`, retried with the same delays, and named
-  in the job run). The backend refuses to start in `mode: active` with gcp-core shadow
-  mode off while gcp-core's clients or GitOps provider are simulated (the error names the key).
+  in the job run). A change request is audited twice, in two logs: `budget.sync` in `spend_audit_log` (the plugin's
+  decision) and `gcpcore.gitops.change_request.open` in gcp-core's audit log when you pass `overrides.audit` (the
+  provider's write); give gcp-core its own table, not `spend_audit_log`. The backend refuses to start in
+  `mode: active` with gcp-core shadow mode off while gcp-core's clients or GitOps provider are simulated (the error
+  names the key).
 - `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency, environment guardrails and
   `canManage` (the caller holds `gcp.spend.admin.manage`; additive field);
   `GET /v1/requests` lists only the caller's own exception requests.
@@ -165,7 +168,9 @@ writes), opens a new one.
   5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core
   only logs (`gcpCore.notifications.mode: log`, its default) or runs in shadow, or when neither recipients nor ITSM
   are configured, nothing is delivered: the job counts the request `skipped` and keeps it pending (retried with the
-  same growing delay, at most every 6 hours), so it is sent once a real channel is live. The mail and the ITSM event
+  same growing delay, at most every 6 hours), so it is sent once a real channel is live. A failed mail or ITSM event
+  is logged with its error code; the mail waits for the ticket unless gcp-core refuses the event as invalid
+  (`INVALID_REQUEST`), then it goes out without a ticket and only the event is retried. The mail and the ITSM event
   (with or without a ticket key from the hook) are each sent once, even when the other one is retried. A request its
   requester changes while the job runs is not marked notified with the older amount: the new amount is sent on the
   next run.

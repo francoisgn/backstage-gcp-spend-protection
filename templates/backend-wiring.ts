@@ -4,6 +4,6 @@ import { createBackend } from '@backstage/backend-defaults';
 
 const backend = createBackend();
 // ... your other plugins
-backend.add(import('@belayline/backstage-plugin-gcp-core-backend'));
-backend.add(import('@belayline/backstage-plugin-gcp-spend-protection-backend'));
+backend.add(import('@gcp-backstage/backstage-plugin-gcp-core-backend'));
+backend.add(import('@gcp-backstage/backstage-plugin-gcp-spend-protection-backend'));
 backend.start();
