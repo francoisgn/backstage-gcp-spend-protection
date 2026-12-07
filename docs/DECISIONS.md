@@ -12,7 +12,7 @@ Newest first. Scope key: short and stable (`children.max`, `merge.policy`). One 
 answers that are not standing rules.
 
 The suite decisions D1–D12 are defined in
-[SUITE.md](https://github.com/francoisgn/backstage-gcp-core-specs/blob/master/docs/suite/SUITE.md); only those that
+[SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md); only those that
 bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |

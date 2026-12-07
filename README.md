@@ -2,7 +2,7 @@
 
 ![Spend Protection, open-source plug-in for Backstage: catch a runaway project in hours, not at month end. Pacing alerts, growth detector, reversible caps; a project card shows 78 % of budget at 41 % of the month with a pacing warning](docs/assets/banner.png)
 
-[![CI](https://github.com/francoisgn/backstage-gcp-spend-protection/actions/workflows/ci.yml/badge.svg)](https://github.com/francoisgn/backstage-gcp-spend-protection/actions/workflows/ci.yml)
+[![CI](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/actions/workflows/ci.yml/badge.svg)](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/actions/workflows/ci.yml)
 ![Backstage](https://img.shields.io/badge/Backstage-1.57.4-9BF0E1?logo=backstage&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)
 ![Google Cloud](https://img.shields.io/badge/Google_Cloud-Billing_%C2%B7_BigQuery_%C2%B7_Pub%2FSub-4285F4?logo=googlecloud&logoColor=white)
@@ -55,9 +55,9 @@ Source: [docs/diagrams/architecture.json](docs/diagrams/architecture.json) (Exca
 | LOT-004 | M4 BI, CSV exports, OpenAPI, end-to-end tests and release docs | 🟢 ready | #27 |
 <!-- harness:end progress -->
 
-Open decisions: [#38](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/38) (GitOps mode: a newer
+Open decisions: [#38](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/38) (GitOps mode: a newer
 amount waits for the open change request, ADR 0006) and
-[#40](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/40) (a second requester gets 409 while
+[#40](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/40) (a second requester gets 409 while
 another exception request is pending, ADR 0007).
 
 ## Quick start
@@ -66,6 +66,8 @@ Requirements: Node `^24.15.0 || ^26.13.0`, a PostgreSQL 16 for the database test
 `.yarn/releases`.
 
 ```bash
+git clone git@github.com:gcp-backstage-plugins/backstage-gcp-spend-protection.git && cd backstage-gcp-spend-protection
+# or over HTTPS: git clone https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git
 yarn install --immutable
 yarn tsc && yarn lint && yarn test && yarn build
 bash scripts/local-check.sh   # everything CI runs, with a summary
@@ -84,16 +86,16 @@ provider. IAM: [docs/iam-permissions.md](docs/iam-permissions.md).
 ## Part of the suite
 
 One family of Backstage plugins on a shared foundation, `gcp-core`
-([suite contract](https://github.com/francoisgn/backstage-gcp-core-specs/blob/master/docs/suite/SUITE.md)):
+([suite contract](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md)):
 
 | Plugin | Repository | Role |
 |---|---|---|
-| gcp-core | [backstage-gcp-core-specs](https://github.com/francoisgn/backstage-gcp-core-specs) | Shared foundation: auth, project scoping, ITSM, GitOps, helpers, UI kit |
-| gca-license-manager | [backstage-sub-manager-gca](https://github.com/francoisgn/backstage-sub-manager-gca) | Gemini Code Assist named-user licenses |
-| looker-core-admin | [backstage-sub-manager-looker-core](https://github.com/francoisgn/backstage-sub-manager-looker-core) | Looker (Google Cloud core) access, seats, FinOps |
+| gcp-core | [backstage-gcp-core](https://github.com/gcp-backstage-plugins/backstage-gcp-core) | Shared foundation: auth, project scoping, ITSM, GitOps, helpers, UI kit |
+| gca-license-manager | [backstage-gca-license-manager](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager) | Gemini Code Assist named-user licenses |
+| looker-core-admin | [backstage-looker-core-admin](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin) | Looker (Google Cloud core) access, seats, FinOps |
 | **gcp-spend-protection** | this repository | Budgets, pacing and growth alerts, reversible caps |
-| gcp-api-allowlist | [backstage-gcp-api-whitelisting](https://github.com/francoisgn/backstage-gcp-api-whitelisting) | GitOps self-service of GCP APIs |
-| apigee-explorer | [backstage-apigeeX-explorer](https://github.com/francoisgn/backstage-apigeeX-explorer) | Apigee X explorer |
+| gcp-api-allowlist | [backstage-gcp-api-allowlist](https://github.com/gcp-backstage-plugins/backstage-gcp-api-allowlist) | GitOps self-service of GCP APIs |
+| apigee-explorer | [backstage-apigeeX-explorer](https://github.com/gcp-backstage-plugins/backstage-apigeeX-explorer) | Apigee X explorer |
 
 ## Contributing
 

@@ -7,8 +7,8 @@ This repository follows the shared [Belayline](https://github.com/francoisgn/bel
 ## This repository
 
 backstage-gcp-spend-protection is an Apache-2.0 Backstage plugin for self-service FinOps budgets, pacing and
-fast-growth alerts, and reversible spend caps on Google Cloud projects. It is part of the Belayline GCP plugin suite:
-the suite contract is [SUITE.md](https://github.com/francoisgn/backstage-gcp-core-specs/blob/master/docs/suite/SUITE.md)
+fast-growth alerts, and reversible spend caps on Google Cloud projects. It is part of the GCP plugin suite for Backstage:
+the suite contract is [SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md)
 and wins over local preferences. Start with [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), the spec
 [docs/spec/gcp-spend-protection-spec.md](docs/spec/gcp-spend-protection-spec.md) (the intent) and
 [.harness/docs/ESSENTIALS.md](.harness/docs/ESSENTIALS.md).
@@ -58,8 +58,8 @@ is general, brought back.
 
 **Are you in a fork?** Read the owner and name in `git remote get-url origin`, whatever the URL form (HTTPS, SSH,
 proxy); not `gh repo view` alone, which may resolve to the `upstream` remote. If it is
-`francoisgn/backstage-gcp-spend-protection` (case does not matter), you are in the upstream repository: skip this
-section. Anything else is a fork. A repository that copied the files without a git relationship counts as a fork too.
+`gcp-backstage-plugins/backstage-gcp-spend-protection` or its former name `francoisgn/backstage-gcp-spend-protection`
+(case does not matter), you are in the upstream repository: skip this section. Anything else is a fork. A repository that copied the files without a git relationship counts as a fork too.
 
 ```text
 Upstream issues: ask
@@ -74,10 +74,10 @@ a workflow. Not for the fork's own customisation (its billing account, project i
 the same thing.
 
 **How to report.**
-1. Search first: `gh issue list -R francoisgn/backstage-gcp-spend-protection --state all --search "<keywords>"`; if an
+1. Search first: `gh issue list -R gcp-backstage-plugins/backstage-gcp-spend-protection --state all --search "<keywords>"`; if an
    issue covers it, draft a comment instead.
 2. Draft with the sections of the
-   [Fork change](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/new?template=fork-change.yml)
+   [Fork change](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/new?template=fork-change.yml)
    form: intent, what the fork changed, the failure it answers, how an adopter would switch it off. Title:
    `Fork change: <intent in a few words>`.
 3. Show the draft to the fork's owner and post it once they agree. Without `gh` or rights, give the owner the form

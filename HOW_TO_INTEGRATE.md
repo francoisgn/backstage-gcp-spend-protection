@@ -197,6 +197,6 @@ writes), opens a new one.
 
 **Upstream first** (SUITE.md §7): every problem, missing hook or hard-coded value found during these phases is
 reported upstream with the Fork change, bug or feature form of
-[francoisgn/backstage-gcp-spend-protection](https://github.com/francoisgn/backstage-gcp-spend-protection/issues/new/choose)
+[gcp-backstage-plugins/backstage-gcp-spend-protection](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/new/choose)
 **before** any local patch, public-safe (no company name, id or URL). A local patch without an upstream issue is a
 defect of the integration.

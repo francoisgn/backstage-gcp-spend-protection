@@ -293,7 +293,7 @@ export const CONTRACT_SCHEMA_FILES = {
 
 // `$id` holds the major version: an identifier of this project, not a promise that the file is served there.
 const SCHEMA_ID_BASE =
-  'https://github.com/francoisgn/backstage-gcp-spend-protection/schemas/v1/';
+  'https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/schemas/v1/';
 
 /**
  * The public JSON Schemas (draft 2020-12), generated from the Zod contracts: file name to file content. Pure and

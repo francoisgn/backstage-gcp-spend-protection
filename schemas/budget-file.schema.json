@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/francoisgn/backstage-gcp-spend-protection/schemas/v1/budget-file.schema.json",
+  "$id": "https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/schemas/v1/budget-file.schema.json",
   "title": "gcp-spend-protection budget file",
   "description": "One Cloud Billing budget per project, written by gcp-spend-protection in mutationMode gitops (HOW_TO_INTEGRATE.md).",
   "type": "object",
