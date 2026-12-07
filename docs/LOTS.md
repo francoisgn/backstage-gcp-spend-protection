@@ -28,3 +28,6 @@ gcp-core M1 ─► LOT-001 ─► LOT-002 ─► LOT-003 ─► LOT-004
   a key, a permission or a route updates it in the same PR.
 - Open decisions: ADR 0003 (native cap scope #32, Cloud Run zero #33) gates the providers of LOT-003, not
   LOT-001/002; ADR 0005 (#34) is followed as proposed until decided.
+- Blocking security issues: #47 (bound the cost of the budget read-back) and #48 (notifications for a known budget
+  id stay trusted) block LOT-003 (hard caps, enforcement); they do not block the LOT-002 merge
+  (`docs/DECISIONS.md` › `security.enforcement-gate`).
