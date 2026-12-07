@@ -162,6 +162,12 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           }),
         );
 
+        // One Budgets API client for the budget-sync job and the push endpoint's gitops read-back.
+        const budgets =
+          deps.gcpCore.settings.clientsMode === 'google'
+            ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
+            : createSimulatedBudgetsClient();
+
         const pubsub = config?.pubsub;
         if (pubsub?.enabled) {
           if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {
@@ -172,6 +178,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 store,
                 mutationMode: config?.mutationMode ?? 'api',
                 billingAccountId: config?.billingAccountId,
+                budgets: pubsub.verifyBudget === false ? undefined : budgets,
                 lookupProject,
                 verify: createOidcVerifier({
                   audience: pubsub.expectedAudience,
@@ -215,10 +222,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
 
         if (config) {
           const gcpCore = deps.gcpCore;
-          const budgets =
-            gcpCore.settings.clientsMode === 'google'
-              ? createGoogleBudgetsClient({ http: gcpCore.http })
-              : createSimulatedBudgetsClient();
           await deps.scheduler.scheduleTask({
             id: BUDGET_SYNC_JOB,
             frequency: { cron: config.budgetSync.scheduleCron },

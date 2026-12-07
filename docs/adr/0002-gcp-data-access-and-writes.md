@@ -67,3 +67,27 @@ Facts (official documentation, read 2026-12-06):
   `templates/terraform/` ships reference snippets (spec §2, "Enterprise internal").
 - Budget notifications are only as fresh as Cloud Billing; the BigQuery scan (every 2 hours by default) is the fast
   path for growth and pacing.
+
+## Amendment 2026-12-07: the budget topic is a trust boundary (#44)
+
+The OIDC check authenticates the push subscription, not the publisher of a message: a Pub/Sub message's data and
+attributes are whatever its publisher wrote (`projects.topics.publish`, `PubsubMessage`, Pub/Sub API discovery document
+revision 20261125, read 2026-12-07). Whoever may publish on the budget topic is therefore trusted for budget alerts,
+including the identities that hold `pubsub.topics.setIamPolicy` on it, which the Budgets API requires and which lets
+them grant themselves publish.
+
+Decision:
+- `docs/iam-permissions.md` and `HOW_TO_INTEGRATE.md` name the boundary and tell the adopter to keep the topic in a
+  project of its own without broad roles, and to bind nothing else on it.
+- In `mutationMode: gitops`, a budget is tied to a project from a notification only once the Budgets API shows it as
+  that project's budget: `budgets.list` of the notified billing account with `scope` set to the project ("When this
+  field is set to a project's resource name, the budgets returned are tracking the costs for that project", Budget
+  API discovery document revision 20261201, read 2026-12-07) returns the budget of the plugin's display name, with
+  the notified id, tracking exactly the project (`budgetIsOwnedBy`). A read failure ties nothing. This needs
+  `billing.budgets.list` on the billing account for the backend in gitops mode.
+- `gcpSpendProtection.pubsub.verifyBudget` (default `true`) switches the read off for an adopter that will not grant
+  that right; the boundary is then the topic's IAM policy alone.
+
+Consequences: a message with an invented budget id can no longer tie or displace a project's budget. A publisher that
+knows a real budget id can still raise alerts for its project: a lot that wires enforcement to these signals must not
+act on a notification alone (an open point for that lot).

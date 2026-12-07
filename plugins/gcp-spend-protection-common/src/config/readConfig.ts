@@ -38,6 +38,11 @@ export interface SpendProtectionConfig {
     expectedServiceAccount?: string;
     /** Pub/Sub topic the Cloud Billing budgets publish to: `projects/<project>/topics/<topic>`. */
     topic?: string;
+    /**
+     * gitops: read a budget back from the Budgets API (`budgets.list`) before tying it to a project by its display
+     * name; false trusts every publisher on the topic. Default true.
+     */
+    verifyBudget: boolean;
   };
   /** The budget-sync job (Cloud Billing budgets in `api` mode, merge requests in `gitops` mode). */
   budgetSync: { scheduleCron: string };
@@ -169,6 +174,7 @@ const pubsubSchema = z
         'must be projects/<project>/topics/<topic>',
       )
       .optional(),
+    verifyBudget: bool(true),
   })
   .superRefine((p, ctx) => {
     if (!p.enabled) return;
@@ -340,7 +346,10 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     z.string().min(1).optional(),
     undefined,
   );
-  const pubsub = parse('pubsub', pubsubSchema, { enabled: false });
+  const pubsub = parse('pubsub', pubsubSchema, {
+    enabled: false,
+    verifyBudget: true,
+  });
   const billingExport = parse('billingExport', billingExportSchema, {
     enabled: false,
     scanScheduleCron: '20 */2 * * *',
@@ -355,11 +364,9 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     growthSchema.transform(v => ({ enabled: true, ...v })),
     { enabled: false, ...DEFAULT_GROWTH_CONFIG },
   );
-  const alerts = parse(
-    'alerts',
-    z.object({ quietHoursToResolve: pos(48) }),
-    { quietHoursToResolve: 48 },
-  );
+  const alerts = parse('alerts', z.object({ quietHoursToResolve: pos(48) }), {
+    quietHoursToResolve: 48,
+  });
   const budgetSync = parse('budgetSync', budgetSyncSchema, {
     scheduleCron: '*/10 * * * *',
   });

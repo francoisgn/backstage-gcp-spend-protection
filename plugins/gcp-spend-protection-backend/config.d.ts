@@ -17,6 +17,11 @@ export interface Config {
       expectedServiceAccount?: string;
       /** Topic the Cloud Billing budgets publish to: `projects/<project>/topics/<topic>`. */
       topic?: string;
+      /**
+       * mutationMode gitops: read a budget back from the Budgets API (`billing.budgets.list` on the billing account)
+       * before tying it to a project by its display name. false trusts every publisher on the topic. Default true.
+       */
+      verifyBudget?: boolean;
     };
     budgetSync?: {
       /** Cron of the budget-sync job. Default every 10 minutes. */

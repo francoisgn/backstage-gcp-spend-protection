@@ -165,10 +165,24 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       await knex('spend_project_policies').where({ project_id: PROJECT }).del();
     });
 
-    it('gitops: ties the budget, checked against the billing account gcp-core reports for the project', async () => {
+    it('gitops (the default pubsub.verifyBudget): reads the budget back first, so a budget the Budgets API does not hold is never tied', async () => {
+      // gcp-core's simulated clients: the plugin's simulated Budgets API holds no budget of the adopter's IaC.
       const { server } = await start({
         config: {
           gcpSpendProtection: { mutationMode: 'gitops', pubsub },
+        },
+      });
+      expect((await notify(server, SIM_ACCOUNT, 'wire-0')).status).toBe(204);
+      expect(await recorded()).toBeNull();
+    });
+
+    it('gitops, pubsub.verifyBudget false: ties the budget, checked against the billing account gcp-core reports for the project', async () => {
+      const { server } = await start({
+        config: {
+          gcpSpendProtection: {
+            mutationMode: 'gitops',
+            pubsub: { ...pubsub, verifyBudget: false },
+          },
         },
       });
       expect(
@@ -181,13 +195,13 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       );
     });
 
-    it('gitops: the configured billing account wins over gcp-core', async () => {
+    it('gitops, pubsub.verifyBudget false: the configured billing account wins over gcp-core', async () => {
       const { server } = await start({
         config: {
           gcpSpendProtection: {
             mutationMode: 'gitops',
             billingAccountId: '111111-111111-111111',
-            pubsub,
+            pubsub: { ...pubsub, verifyBudget: false },
           },
         },
       });

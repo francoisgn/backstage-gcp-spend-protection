@@ -62,6 +62,8 @@ resource "google_billing_account_iam_member" "budgets" {
 # google_project_iam_custom_role, hashicorp/terraform-provider-google a589d8c). Not verified here: whether this
 # permission is supported in custom roles (IAM "custom roles permissions support" page); if your organization refuses
 # it, grant a predefined role that holds it on the topic only, after review (docs/iam-permissions.md).
+# Whoever holds this permission can grant themselves the right to publish on the topic, which the plugin trusts: bind
+# it to no one else than the members below.
 locals {
   budget_topic_iam_members = compact([
     var.mutation_mode_api ? "serviceAccount:${var.backstage_sa_email}" : "",

@@ -38,6 +38,17 @@ needs:
 | `pubsub.topics.setIamPolicy` (template: the same custom role, bound when `pipeline_sa_email` is set) | The budget notification topic | The files carry `pubsubTopic`, applied as the budget's `all_updates_rule.pubsub_topic`: the same Budgets API rule as above | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
 | `resourcemanager.projects.get` (e.g. `roles/browser`) | Each project whose budget file has no `projectNumber` | `data "google_project"` resolves the project number of the budget filter: "The caller must have `resourcemanager.projects.get` permission for this project" (`projects.get`, Resource Manager v3 discovery document revision 20261115, read 2026-12-06) | [projects.get](https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/get) |
 
+The plugin itself writes no budget in gitops mode. With `pubsub.enabled` and `gcpSpendProtection.pubsub.verifyBudget`
+(default `true`), it reads a budget back before it ties the budget's notifications to a project (see "Push endpoint"
+below), so the backend's service account needs one read right:
+
+| Permission or role | Resource | Why | Source |
+|---|---|---|---|
+| `billing.budgets.list` | The billing account | `budgets.list` of the notified billing account with `scope` set to the project ("Only project scope ... is supported in this field. When this field is set to a project's resource name, the budgets returned are tracking the costs for that project"): the budget is tied only when the project's budget of that display name has the notified id and tracks exactly the project. `roles/billing.costsManager` holds it but also writes budgets; prefer a role that only reads, which this repository has not verified (the IAM role reference could not be read) | `billingAccounts.budgets.list`, Budget API discovery document revision 20261201, read 2026-12-07; [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
+
+Without that right the read fails and nothing is tied (a backend warning names the budget id): grant it, or set
+`pubsub.verifyBudget: false` and accept that every publisher on the topic is trusted (next section).
+
 ## GitOps and notifications (through gcp-core)
 
 The plugin holds no Git host or mail credential of its own. In `mutationMode: gitops` the budget-sync job opens merge
@@ -50,6 +61,25 @@ merge requests, never to merge).
 
 The Pub/Sub push subscription's own service account signs the OIDC token; the plugin checks its e-mail and audience.
 The plugin needs no Pub/Sub permission to receive.
+
+### The budget topic is a trust boundary
+
+The OIDC token proves that the request comes from your push subscription, not who published the message: a message's
+`data` and `attributes` are whatever its publisher wrote (`projects.topics.publish` and `PubsubMessage`, Pub/Sub API
+discovery document revision 20261125, read 2026-12-07). **Whoever may publish on the budget topic is trusted by the
+plugin** for budget alerts, and will be for any enforcement a later lot wires to these signals. Keep that set small:
+
+- Put the topic in a project of its own, where no one holds a broad role (owner, editor, a Pub/Sub administrator or
+  publisher role at project, folder or organization level): such roles let their holders publish on every topic of
+  the project.
+- Grant nothing on the topic beyond what the Budgets API needs. The identities that hold `pubsub.topics.setIamPolicy`
+  on it (the backend in `mutationMode: api`, the IaC pipeline in `gitops`, rows above) can grant themselves the
+  right to publish: they are trusted too. The Budgets API requires that permission, so it cannot be removed; keep
+  those identities to the ones listed here.
+- In `mutationMode: gitops`, keep `pubsub.verifyBudget: true` (the default): a notification then ties to a project
+  only a budget the Budgets API shows as that project's, so a message with an invented budget id is stored without
+  an alert and cannot displace the real budget.
+- Review the topic's IAM policy (`projects.topics.getIamPolicy`) when you review the billing account's.
 
 ## Enforcement (only with a hard-cap provider, `mode: active`)
 

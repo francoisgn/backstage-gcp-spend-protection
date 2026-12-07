@@ -57,6 +57,11 @@ Rules for the agent, all phases:
 - A Pub/Sub topic for budget notifications, and a **push subscription with OIDC authentication** to
   `https://<backstage-host>/api/gcp-spend-protection/v1/pubsub/budget`, with a dedicated service account and an
   explicit audience ([Authenticate push](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions)).
+  **Publishing on that topic is a trust boundary**: the token authenticates your subscription, not the publisher, so
+  whoever may publish there is trusted for budget alerts (and for any enforcement a later lot wires to them). Put the
+  topic in a project of its own with no broad role (owner, editor, Pub/Sub administrator or publisher); see
+  [docs/iam-permissions.md](docs/iam-permissions.md) › "The budget topic is a trust boundary". **Stop and ask** if the
+  only possible project has broad editors.
 - The billing export dataset readable by the plugin's service account.
 - `templates/terraform/` (`main.tf` IAM bindings, `pubsub.tf` topic and OIDC push subscription): reference snippets
   where every value is a variable; adapt names, never copy values from this repo.
@@ -69,7 +74,10 @@ Backstage backend's service account. Enforcement roles are granted only if a har
 **Stop and ask** before any binding on the billing account. `templates/terraform/main.tf` also grants
 `pubsub.topics.setIamPolicy` on the notification topic only, through a one-permission custom role, to the backend
 (`mutationMode: api`) and, when `pipeline_sa_email` is set, to your IaC pipeline (`gitops`); **stop and ask** if your
-organization does not allow custom roles (docs/iam-permissions.md says what to grant instead).
+organization does not allow custom roles (docs/iam-permissions.md says what to grant instead). The identities that
+hold `pubsub.topics.setIamPolicy` on the topic can grant themselves the right to publish on it: keep them to those
+two. In `mutationMode: gitops` with `pubsub.enabled`, the backend also needs `billing.budgets.list` on the billing
+account (read only) for `pubsub.verifyBudget` (phase 5); **stop and ask** before that binding too.
 
 ## Phase 4. Install and configure the Backstage packages
 
@@ -108,7 +116,11 @@ applies budgets. **Do**:
    pipeline creates, so it ties the budget's first Pub/Sub notification to the project by that name and records its
    id, only when the notification's billing account is the project's: `gcpSpendProtection.billingAccountId`, or else
    the billing account gcp-core reports for the project. With neither, nothing is tied (the notifications are
-   stored without an alert): set `billingAccountId` in gitops mode. **Never keep two budgets with the same display
+   stored without an alert): set `billingAccountId` in gitops mode. With `pubsub.verifyBudget: true` (the default)
+   the plugin also reads the budget back first (`billing.budgets.list` on the billing account, docs/iam-permissions.md):
+   it is tied only when the Budgets API shows the project's budget of that display name with that id, tracking
+   exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id.
+   `false` skips the read and trusts every publisher on the topic. **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
    your IaC or delete it. The newest id replaces the recorded one, and an id once replaced is never tied again (it is
    named in a backend warning).
@@ -163,7 +175,9 @@ writes), opens a new one.
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice. A notification of a
   budget the plugin does not know by id is tied to a project only in `mutationMode: gitops`, by its display name
-  `gcp-spend-protection <project-id>` of a configured project and the project's billing account (phase 5); in
+  `gcp-spend-protection <project-id>` of a configured project and the project's billing account, once the Budgets
+  API shows that budget as the project's (`pubsub.verifyBudget`, phase 5); a test message with an invented budget id
+  is stored without an alert and ties nothing; in
   `mutationMode: api` only the `budget-sync` job records a budget, so a notification that arrives before the first
   sync is stored without an alert. Any other unknown budget is stored without an alert.
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL

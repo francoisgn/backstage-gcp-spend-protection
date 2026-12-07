@@ -12,10 +12,18 @@
  * gcp-core's project data; neither known: nothing is learned), the id was never tied to the project before (two
  * budgets with one display name never flip the recorded id), and the recorded value is still the one read
  * (compare-and-set).
+ *
+ * Trust boundary (issue #44, ADR 0002 amendment of 2026-12-07): the OIDC token authenticates the push subscription,
+ * not who published the message, so whoever may publish on the budget topic can write any notification. In gitops
+ * mode a budget id is therefore tied only once the Budgets API shows it (`budgets.list` of the notified account with
+ * `scope` set to the project, the budget-sync job's own lookup): same display name, same id, tracking exactly the
+ * project. `gcpSpendProtection.pubsub.verifyBudget: false` switches the read off (then every publisher is trusted).
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import {
   billingAccountIdOf,
+  budgetDisplayName,
+  budgetIsOwnedBy,
   BudgetNotification,
   budgetNotificationToSignals,
   parseBudgetNotification,
@@ -24,6 +32,7 @@ import {
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';
+import type { BudgetsClient } from '../budgets/budgetsClient';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import type { PushVerifier } from './oidcVerifier';
 
@@ -42,10 +51,15 @@ export interface PushDeps {
   mutationMode: 'api' | 'gitops';
   /** `gcpSpendProtection.billingAccountId`: the account a learned budget must belong to. */
   billingAccountId?: string;
-  /** The project's billing account from gcp-core, used when `billingAccountId` is not configured. */
+  /**
+   * gitops: reads a budget back before it is tied to a project. Undefined only with
+   * `gcpSpendProtection.pubsub.verifyBudget: false`.
+   */
+  budgets?: Pick<BudgetsClient, 'findByDisplayName'>;
+  /** The project's billing account and number from gcp-core (the account is used when `billingAccountId` is not set). */
   lookupProject(
     projectId: string,
-  ): Promise<{ billingAccountId?: string } | undefined>;
+  ): Promise<{ billingAccountId?: string; projectNumber?: string } | undefined>;
   now: () => Date;
 }
 
@@ -63,6 +77,43 @@ async function expectedAccount(
     );
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Whether the Budgets API holds `name` as the project's budget: the budget of the account scoped to the project with
+ * the plugin's display name has that very name and tracks exactly the project. Any failure answers false.
+ */
+async function budgetIsOnGoogle(
+  deps: PushDeps,
+  projectId: string,
+  account: string,
+  name: string,
+): Promise<boolean> {
+  if (!deps.budgets) return true;
+  try {
+    let projectNumber: string | undefined;
+    try {
+      projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
+    } catch {
+      projectNumber = undefined;
+    }
+    const listed = await deps.budgets.findByDisplayName(
+      account,
+      budgetDisplayName(projectId),
+      `projects/${projectId}`,
+    );
+    return (
+      !!listed &&
+      listed.name === name &&
+      budgetIsOwnedBy(
+        listed,
+        { billingAccountId: account, projectId, projectNumber },
+        { scopeListed: true },
+      )
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -98,6 +149,12 @@ async function learnBudget(
     return undefined;
   }
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
+  if (!(await budgetIsOnGoogle(deps, projectId, account, name))) {
+    deps.logger.warn(
+      `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (or could not be read)`,
+    );
+    return undefined;
+  }
   const set = await deps.store.setBudgetResource(
     projectId,
     name,

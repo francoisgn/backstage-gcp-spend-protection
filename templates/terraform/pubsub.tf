@@ -1,4 +1,9 @@
 # Budget notifications: topic + OIDC push subscription to the plugin (ADR 0002). Reference only.
+#
+# Trust boundary (docs/iam-permissions.md, "The budget topic is a trust boundary"): the push token authenticates the
+# subscription, not the publisher, so whoever may publish on this topic is trusted by the plugin. Use for
+# var.pubsub_project_id a project of its own where no one holds a broad role (owner, editor, Pub/Sub administrator or
+# publisher), and add no binding on the topic beyond the one of main.tf that the Budgets API requires.
 
 variable "pubsub_project_id" {
   description = "Project of the budget notification topic."

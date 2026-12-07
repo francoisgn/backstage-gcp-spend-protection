@@ -155,9 +155,21 @@ describe('readSpendProtectionConfig', () => {
     const r = readSpendProtectionConfig({ pubsub: { enabled: true } });
     if (!r.configured) throw new Error();
     expect(r.config.pubsub.enabled).toBe(false);
+    expect(r.config.pubsub.verifyBudget).toBe(true);
     expect(r.issues.map(i => i.path)).toContain(
       'gcpSpendProtection.pubsub.expectedAudience',
     );
+  });
+
+  it('reads a gitops budget back before tying it (pubsub.verifyBudget) unless switched off', () => {
+    const on = readSpendProtectionConfig({ pubsub: { enabled: false } });
+    const off = readSpendProtectionConfig({
+      pubsub: { enabled: false, verifyBudget: 'false' },
+    });
+    if (!on.configured || !off.configured) throw new Error();
+    expect(on.config.pubsub.verifyBudget).toBe(true);
+    expect(off.config.pubsub.verifyBudget).toBe(false);
+    expect(off.issues).toEqual([]);
   });
 
   it('refuses a billing export table that is not project.dataset.table', () => {
@@ -290,7 +302,10 @@ describe('readSpendProtectionConfig', () => {
       ['mode', { mode: 'actve' }],
       ['mutationMode', { mutationMode: 'git' }],
       ['pacing.mode', { pacing: { mode: 'monthly' } }],
-      ['enforcement.defaultProvider', { enforcement: { defaultProvider: 'unlink' } }],
+      [
+        'enforcement.defaultProvider',
+        { enforcement: { defaultProvider: 'unlink' } },
+      ],
       [
         'environments.env-a.allowedCapModes',
         {

@@ -1,6 +1,6 @@
 /**
- * Cloud Billing Budget API v1 client (mutationMode: api), over gcp-core's authenticated HTTP client, and its simulated
- * twin. Endpoints, from the REST reference
+ * Cloud Billing Budget API v1 client (mutationMode: api; in gitops only `list`, for the push endpoint's read-back,
+ * #44), over gcp-core's authenticated HTTP client, and its simulated twin. Endpoints, from the REST reference
  * (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets):
  * - create: `POST https://billingbudgets.googleapis.com/v1/{parent=billingAccounts/*}/budgets`
  *   (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/create);
