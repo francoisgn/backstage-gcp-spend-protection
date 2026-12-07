@@ -56,9 +56,8 @@ Source: [docs/diagrams/architecture.json](docs/diagrams/architecture.json) (Exca
 <!-- harness:end progress -->
 
 Open decisions: [#38](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/38) (GitOps mode: a newer
-amount waits for the open change request, ADR 0006) and
-[#40](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/40) (a second requester gets 409 while
-another exception request is pending, ADR 0007).
+amount waits for the open change request, ADR 0006). Decided: a second requester gets 409 while another exception
+request is pending (ADR 0007, #40).
 
 ## Quick start
 

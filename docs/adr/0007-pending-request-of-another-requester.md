@@ -1,7 +1,7 @@
 # 0007 — A pending exception request is updated only by its own requester
 
-**Status:** Proposed — 2026-12-06 (docs/DECISIONS.md `requests.other-requester`, #40, labelled
-`status: needs-decision`)
+**Status:** Accepted — 2026-12-07 (operator decision on #40; docs/DECISIONS.md `requests.other-requester`, in force).
+Proposed on 2026-12-06.
 
 ## Context
 
@@ -19,7 +19,7 @@ replace the first requester's amount, justification and name without either of t
 2. **Update whoever saves** (the letter of #17): the latest requester's save replaces the pending request.
 3. **Several pending requests per project**: drop the unique pending index; FinOps decides each one.
 
-## Decision (proposed)
+## Decision
 
 Option 1. `SpendStore.createThresholdRequest` updates the pending row only when `requester_email` matches
 (`ON CONFLICT … DO UPDATE … WHERE`); otherwise it reports the conflict and `PUT /v1/projects/:projectId/policy`

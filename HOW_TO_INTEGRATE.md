@@ -145,7 +145,7 @@ writes), opens a new one.
 - `PUT /api/gcp-spend-protection/v1/projects/<gcp-project-id>/policy` with a threshold inside the environment's
   `minSelfServiceThreshold`..`maxSelfServiceThreshold` answers 200 and appears in `spend_audit_log`; above the
   ceiling with a `justification` it answers 202 (exception request, policy unchanged; the same requester's next save
-  updates it, another requester's answers 409 `REQUEST_PENDING`, ADR 0007, proposed, #40); a refused change answers 422
+  updates it, another requester's answers 409 `REQUEST_PENDING`, ADR 0007); a refused change answers 422
   with the guardrail code in `error.details.reason`; the 200 answer carries `budgetSync: "PENDING"`.
 - The `budget-sync` job runs on `budgetSync.scheduleCron` (default every 10 minutes, one instance at a time). In shadow
   mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
