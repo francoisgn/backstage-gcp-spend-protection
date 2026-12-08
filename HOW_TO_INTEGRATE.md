@@ -130,7 +130,11 @@ applies budgets. **Do**:
 
 One change request per project is open at a time: a save made while it is open waits and is proposed once it is
 merged or closed (ADR 0006, proposed, #38); the page shows the state and the link. Each attempt opens its own branch
-(`gcp-spend/<project-id>-<epoch ms>`). A change request of the latest save **closed without merge** ends in `REFUSED`:
+(`gcp-spend/<project-id>-<epoch ms>`). The project id is written byte for byte in the title, commit message and
+description (`my-project-123456` included), so it can be copied and searched, unless a forge would read part of it
+as a reference: a `gh-<digits>` or `gl-<digits>` word, or a prefix you list in gcp-core's
+`gcpCore.referencePrefixes` (`*`: every digit run after a hyphen), gets a zero-width space before its digits.
+A change request of the latest save **closed without merge** ends in `REFUSED`:
 the run reports the project failed, nothing is reopened (even when a Git host error interrupted the polling), and
 the next save of the project proposes again. A change
 request opened by a run that could not record it is named in the backend log (it stays open; close it by hand) and

@@ -1,6 +1,7 @@
 import { mockServices } from '@backstage/backend-test-utils';
 import {
   AuditAfterWriteError,
+  createGitlabGitOpsProvider,
   createInMemoryAuditLog,
   createSimulatedGitOpsProvider,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
@@ -563,7 +564,7 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
       expect(gitops.requests[0]).toMatchObject({
         repository: 'platform/budgets',
         actorEmail: 'owner@example.com',
-        // gcp-core keeps a trusted project id intact in the title, commit message and description.
+        // gcp-core writes an ordinary project id byte for byte in the title, commit message and description.
         projectId: 'demo-project-001',
         title: 'Budget of demo-project-001: 500 EUR',
       });
@@ -587,6 +588,58 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         (await outbox.budgetSyncStates(['demo-project-001']))[0].status,
       ).toBe('SYNCED');
       expect(gitops.requests).toHaveLength(1);
+    });
+
+    it('an ordinary <letters>-<digits> project id is written byte for byte in the title, commit message and description', async () => {
+      // A GitLab host faked at the HTTP level, so that gcp-core's own writing rules run (helpers/trustedFields).
+      const P = '/api/v4/projects/platform%2Fbudgets';
+      const seen: Array<{ method: string; path: string; body: any }> = [];
+      const gitops = createGitlabGitOpsProvider({
+        baseUrl: 'https://gitlab.example.com',
+        token: 'test-token',
+        shadowMode: false,
+        fetch: async (u, init) => {
+          const url = new URL(u);
+          const body = init.body ? JSON.parse(init.body) : undefined;
+          seen.push({ method: init.method, path: url.pathname, body });
+          let json: unknown;
+          if (init.method === 'GET' && url.pathname === P) {
+            json = { default_branch: 'main' };
+          } else if (url.pathname === `${P}/repository/commits`) {
+            json = { id: 'abc' };
+          } else if (url.pathname === `${P}/merge_requests`) {
+            json = {
+              iid: 7,
+              web_url:
+                'https://gitlab.example.com/platform/budgets/-/merge_requests/7',
+            };
+          }
+          const status = json === undefined ? 404 : 201;
+          const text = json === undefined ? '' : JSON.stringify(json);
+          return { status, ok: status < 300, text: async () => text };
+        },
+      });
+      await savePolicy('project-123456', 500, T0);
+      const { base } = deps({ config: gitopsConfig(), gitops });
+      expect(await runBudgetSync(base)).toMatchObject({ failed: 0 });
+      const commit = seen.find(s => s.path === `${P}/repository/commits`)!;
+      const mr = seen.find(
+        s => s.method === 'POST' && s.path === `${P}/merge_requests`,
+      )!;
+      expect(mr.body.title).toBe('Budget of project-123456: 500 EUR');
+      expect(commit.body.commit_message).toContain(
+        'Budget of project-123456: 500 EUR',
+      );
+      expect(mr.body.description).toContain(
+        'Monthly budget of project-123456 set to 500 EUR',
+      );
+      for (const text of [
+        mr.body.title,
+        mr.body.description,
+        commit.body.commit_message,
+      ]) {
+        expect(text).not.toContain('\u200B');
+      }
     });
 
     it('does not open a second change request while one is open; proposes the new amount once it is merged', async () => {

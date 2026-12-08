@@ -375,7 +375,9 @@ async function syncGitOps(
             description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
             mutations: [replaceFileMutation(path, content)],
             actorEmail: policy.updatedBy,
-            // Checked by gcp-core, then kept intact in the title, commit message and description.
+            // Checked by gcp-core, then written byte for byte in the title, commit message and description
+            // (`name-123456` included), except a part a forge reads as a reference: a `gh-`/`gl-` word, or a prefix
+            // of `gcpCore.referencePrefixes`, gets a zero-width space before its digits.
             projectId: target.projectId,
           });
         } catch (e) {
