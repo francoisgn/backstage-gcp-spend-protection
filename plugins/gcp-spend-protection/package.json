@@ -1,0 +1,72 @@
+{
+  "name": "@gcp-backstage/backstage-plugin-gcp-spend-protection",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Frontend of the gcp-spend-protection plugin (new frontend system, legacy export)",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection",
+    "directory": "plugins/gcp-spend-protection"
+  },
+  "backstage": {
+    "role": "frontend-plugin",
+    "pluginId": "gcp-spend-protection",
+    "pluginPackages": [
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection",
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend",
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection-common",
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection-node"
+    ]
+  },
+  "scripts": {
+    "build": "backstage-cli package build",
+    "lint": "backstage-cli package lint",
+    "test": "backstage-cli package test",
+    "clean": "backstage-cli package clean"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "package.json": [
+        "package.json"
+      ]
+    }
+  },
+  "dependencies": {
+    "@backstage/core-plugin-api": "^1.13.0",
+    "@backstage/frontend-plugin-api": "^1.0.0",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=11f268df943379947565c88b15c3d6d88d757a22",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=11f268df943379947565c88b15c3d6d88d757a22",
+    "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "workspace:^"
+  },
+  "peerDependencies": {
+    "react": "^18.0.0",
+    "react-dom": "^18.0.0",
+    "react-router-dom": "^6.30.2 || ^7.18.3"
+  },
+  "devDependencies": {
+    "@backstage/cli": "^0.36.8",
+    "@backstage/frontend-test-utils": "^1.0.0",
+    "@backstage/test-utils": "^1.8.0",
+    "@testing-library/dom": "^10.0.0",
+    "@testing-library/jest-dom": "^6.0.0",
+    "@testing-library/react": "^16.0.0",
+    "@testing-library/user-event": "^14.0.0",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "eslint": "^8.57.1",
+    "react": "^18.0.2",
+    "react-dom": "^18.0.2",
+    "react-router-dom": "^7.18.6"
+  }
+}

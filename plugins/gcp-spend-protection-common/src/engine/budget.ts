@@ -1,0 +1,324 @@
+/**
+ * The Cloud Billing budget that mirrors a project's monthly threshold (spec §4.1, ADR 0002), as a pure value: the body
+ * the Budgets API receives in `mutationMode: api`, and the budget file a merge request carries in `mutationMode: gitops`.
+ *
+ * Fields, from the Cloud Billing Budget API v1 reference
+ * (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets):
+ * - `displayName`: at most 60 characters;
+ * - `budgetFilter.projects`: `projects/{project}`; `creditTypesTreatment` (default `INCLUDE_ALL_CREDITS`);
+ *   `calendarPeriod` `MONTH`;
+ * - `amount.specifiedAmount`: a `google.type.Money`
+ *   (https://docs.cloud.google.com/billing/docs/reference/budget/rest/Shared.Types/Money): `units` an int64 string,
+ *   `nanos` between -999,999,999 and +999,999,999 with the sign of `units`;
+ * - `thresholdRules[]`: `thresholdPercent` where 1.0 is 100 %, `spendBasis` `CURRENT_SPEND` | `FORECASTED_SPEND`;
+ * - `notificationsRule.pubsubTopic` `projects/{projectId}/topics/{topic_id}` with `schemaVersion` "1.0", required when a
+ *   topic is set.
+ */
+import { z } from 'zod';
+
+/** @public */
+export interface BudgetThresholdRule {
+  thresholdPercent: number;
+  spendBasis: 'CURRENT_SPEND' | 'FORECASTED_SPEND';
+}
+
+/** Spec §4.1: 50 %, 90 %, 100 %, 150 % actual and 100 % forecast. @public */
+export const BUDGET_THRESHOLD_RULES: readonly BudgetThresholdRule[] = [
+  { thresholdPercent: 0.5, spendBasis: 'CURRENT_SPEND' },
+  { thresholdPercent: 0.9, spendBasis: 'CURRENT_SPEND' },
+  { thresholdPercent: 1.0, spendBasis: 'CURRENT_SPEND' },
+  { thresholdPercent: 1.5, spendBasis: 'CURRENT_SPEND' },
+  { thresholdPercent: 1.0, spendBasis: 'FORECASTED_SPEND' },
+];
+
+/** @public */
+export interface Money {
+  currencyCode: string;
+  units: string;
+  nanos: number;
+}
+
+/** Budget body as sent to and read from the Budgets API (fields this plugin manages; others are kept as read). @public */
+export interface CloudBillingBudget {
+  name?: string;
+  etag?: string;
+  displayName: string;
+  budgetFilter: {
+    projects: string[];
+    creditTypesTreatment?: string;
+    calendarPeriod?: string;
+    [other: string]: unknown;
+  };
+  amount: { specifiedAmount?: Money; [other: string]: unknown };
+  thresholdRules: BudgetThresholdRule[];
+  notificationsRule?: {
+    pubsubTopic?: string;
+    schemaVersion?: string;
+    disableDefaultIamRecipients?: boolean;
+    [other: string]: unknown;
+  };
+}
+
+/** @public */
+export interface BudgetTarget {
+  projectId: string;
+  /** Used in the filter when gcp-core knows it (the Terraform provider documents `projects/{project_number}`). */
+  projectNumber?: string;
+  amount: number;
+  currency: string;
+  /** `projects/<project>/topics/<topic>`; no notifications rule without it. */
+  topic?: string;
+}
+
+const NANOS = 1_000_000_000;
+
+/** A non-negative amount as `google.type.Money`, rounded to the cent first (no float noise in `nanos`). @public */
+export function toMoney(amount: number, currencyCode: string): Money {
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error('a budget amount must be a finite, non-negative number');
+  }
+  const cents = Math.round(amount * 100);
+  const units = Math.floor(cents / 100);
+  return {
+    currencyCode,
+    units: String(units),
+    nanos: (cents - units * 100) * (NANOS / 100),
+  };
+}
+
+/** Project id syntax (Resource Manager: 6 to 30 lowercase letters, digits, hyphens, starting with a letter). */
+const PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+
+const DISPLAY_NAME_MAX = 60;
+const DISPLAY_NAME_PREFIX = 'gcp-spend-protection ';
+
+/** The budget's display name: the prefix and the project id (at most 51 characters, never truncated). @public */
+export function budgetDisplayName(projectId: string): string {
+  return `${DISPLAY_NAME_PREFIX}${projectId}`.slice(0, DISPLAY_NAME_MAX);
+}
+
+/**
+ * The project id a budget display name written by {@link budgetDisplayName} stands for, or undefined. Lets a budget
+ * notification of a budget the plugin did not create itself (`mutationMode: gitops`, applied by the adopter's IaC from
+ * the budget file's `displayName`) be tied to its project.
+ * @public
+ */
+export function projectIdFromBudgetDisplayName(
+  displayName: string | undefined,
+): string | undefined {
+  if (!displayName?.startsWith(DISPLAY_NAME_PREFIX)) return undefined;
+  const projectId = displayName.slice(DISPLAY_NAME_PREFIX.length);
+  return PROJECT_ID.test(projectId) ? projectId : undefined;
+}
+
+/** @public */
+export function buildBudget(target: BudgetTarget): CloudBillingBudget {
+  return {
+    displayName: budgetDisplayName(target.projectId),
+    budgetFilter: {
+      projects: [`projects/${target.projectNumber ?? target.projectId}`],
+      creditTypesTreatment: 'INCLUDE_ALL_CREDITS',
+      calendarPeriod: 'MONTH',
+    },
+    amount: { specifiedAmount: toMoney(target.amount, target.currency) },
+    thresholdRules: BUDGET_THRESHOLD_RULES.map(r => ({ ...r })),
+    ...(target.topic
+      ? {
+          notificationsRule: {
+            pubsubTopic: target.topic,
+            schemaVersion: '1.0',
+          },
+        }
+      : {}),
+  };
+}
+
+const ACCOUNT_ID = /^[A-Za-z0-9-]+$/;
+const BUDGET_NAME =
+  /^billingAccounts\/([A-Za-z0-9-]+)\/budgets\/[A-Za-z0-9_-]+$/;
+
+/**
+ * The bare billing account id of `<id>`, `billingAccounts/<id>` or a budget name `billingAccounts/<id>/budgets/<b>`,
+ * or undefined when the value is none of these.
+ * @public
+ */
+export function billingAccountIdOf(
+  value: string | undefined,
+): string | undefined {
+  if (!value) return undefined;
+  const budget = BUDGET_NAME.exec(value);
+  if (budget) return budget[1];
+  const id = value.startsWith('billingAccounts/')
+    ? value.slice('billingAccounts/'.length)
+    : value;
+  return ACCOUNT_ID.test(id) ? id : undefined;
+}
+
+/**
+ * Whether the plugin may write `budget` as the budget of a project: it belongs to the project's billing account and
+ * tracks exactly that project (`projects/<id>` or `projects/<number>`). A budget recorded or found for a project is
+ * checked with this before any update, so a budget of another account or another scope is never rewritten.
+ * `scopeListed`: the budget came from `budgets.list` with the project's `scope`, which vouches for the project when
+ * its number is unknown (the API may report the filter by number); never for the account or for a wider filter.
+ * @public
+ */
+export function budgetIsOwnedBy(
+  budget: CloudBillingBudget,
+  owner: {
+    billingAccountId: string;
+    projectId: string;
+    projectNumber?: string;
+  },
+  options: { scopeListed?: boolean } = {},
+): boolean {
+  const name = budget.name ? BUDGET_NAME.exec(budget.name) : null;
+  if (!name || name[1] !== billingAccountIdOf(owner.billingAccountId)) {
+    return false;
+  }
+  const projects = budget.budgetFilter?.projects ?? [];
+  if (projects.length !== 1) return false;
+  const scopes = [`projects/${owner.projectId}`];
+  if (owner.projectNumber) scopes.push(`projects/${owner.projectNumber}`);
+  if (scopes.includes(projects[0])) return true;
+  return Boolean(options.scopeListed && !owner.projectNumber);
+}
+
+const sameMoney = (a?: Money, b?: Money) =>
+  !!a &&
+  !!b &&
+  a.currencyCode === b.currencyCode &&
+  String(a.units ?? '0') === String(b.units ?? '0') &&
+  (a.nanos ?? 0) === (b.nanos ?? 0);
+
+/**
+ * Whether the budget read from the API differs from the desired one on a field this plugin manages (amount, scope,
+ * period, thresholds, topic). Output-only fields, the etag and fields the plugin does not set are ignored.
+ * @public
+ */
+export function budgetNeedsUpdate(
+  desired: CloudBillingBudget,
+  actual: CloudBillingBudget,
+): boolean {
+  const rules = (b: CloudBillingBudget) =>
+    JSON.stringify(
+      (b.thresholdRules ?? []).map(r => [
+        r.thresholdPercent,
+        r.spendBasis ?? 'CURRENT_SPEND',
+      ]),
+    );
+  return !(
+    actual.displayName === desired.displayName &&
+    JSON.stringify(actual.budgetFilter?.projects ?? []) ===
+      JSON.stringify(desired.budgetFilter.projects) &&
+    (actual.budgetFilter?.calendarPeriod ?? 'MONTH') ===
+      desired.budgetFilter.calendarPeriod &&
+    (actual.budgetFilter?.creditTypesTreatment ?? 'INCLUDE_ALL_CREDITS') ===
+      desired.budgetFilter.creditTypesTreatment &&
+    sameMoney(actual.amount?.specifiedAmount, desired.amount.specifiedAmount) &&
+    rules(actual) === rules(desired) &&
+    (actual.notificationsRule?.pubsubTopic ?? null) ===
+      (desired.notificationsRule?.pubsubTopic ?? null)
+  );
+}
+
+/**
+ * The budget file of `mutationMode: gitops`: one JSON file per project, read by the adopter's IaC (for example the
+ * `google_billing_budget` resource of `templates/terraform/budgets.tf`) and validated by `templates/ci/`. Its JSON
+ * Schema is `schemas/budget-file.schema.json`, generated from this definition (`yarn schemas:generate`).
+ * @public
+ */
+export const budgetFileSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    projectId: z.string().regex(PROJECT_ID),
+    projectNumber: z
+      .string()
+      .regex(/^[0-9]{1,20}$/)
+      .optional(),
+    displayName: z.string().min(1).max(DISPLAY_NAME_MAX),
+    currencyCode: z.string().regex(/^[A-Z]{3}$/),
+    amount: z
+      .object({
+        units: z.string().regex(/^[0-9]{1,18}$/),
+        nanos: z.number().int().min(0).max(999_999_999),
+      })
+      .strict(),
+    thresholdRules: z
+      .array(
+        z
+          .object({
+            thresholdPercent: z.number().positive(),
+            spendBasis: z.enum(['CURRENT_SPEND', 'FORECASTED_SPEND']),
+          })
+          .strict(),
+      )
+      .min(1),
+    pubsubTopic: z
+      .string()
+      .regex(/^projects\/[^/]+\/topics\/[^/]+$/)
+      .optional(),
+  })
+  .strict();
+
+/** @public */
+export type BudgetFile = z.infer<typeof budgetFileSchema>;
+
+/** @public */
+export function buildBudgetFile(target: BudgetTarget): BudgetFile {
+  const money = toMoney(target.amount, target.currency);
+  return {
+    schemaVersion: 1,
+    projectId: target.projectId,
+    ...(target.projectNumber ? { projectNumber: target.projectNumber } : {}),
+    displayName: budgetDisplayName(target.projectId),
+    currencyCode: money.currencyCode,
+    amount: { units: money.units, nanos: money.nanos },
+    thresholdRules: BUDGET_THRESHOLD_RULES.map(r => ({ ...r })),
+    ...(target.topic ? { pubsubTopic: target.topic } : {}),
+  };
+}
+
+/** Path of a project's budget file; the project id is checked so it can never leave the template's directory. @public */
+export function budgetPath(template: string, projectId: string): string {
+  if (!PROJECT_ID.test(projectId)) {
+    throw new Error('not a Google Cloud project id');
+  }
+  return template.split('{projectId}').join(projectId);
+}
+
+/** File names of the committed JSON Schemas, in the `schemas/` folder of the repository. @public */
+export const CONTRACT_SCHEMA_FILES = {
+  budgetFile: 'budget-file.schema.json',
+} as const;
+
+// `$id` holds the major version: an identifier of this project, not a promise that the file is served there.
+const SCHEMA_ID_BASE =
+  'https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/schemas/v1/';
+
+/**
+ * The public JSON Schemas (draft 2020-12), generated from the Zod contracts: file name to file content. Pure and
+ * deterministic; `yarn schemas:generate` writes them to `schemas/`, `yarn schemas:check` fails when they differ.
+ * @public
+ */
+export function generateContractSchemas(): Record<string, string> {
+  const file = CONTRACT_SCHEMA_FILES.budgetFile;
+  // `unrepresentable` stays 'throw': a construct JSON Schema cannot express fails the generation, never becomes `{}`.
+  const { $schema, ...rest } = z.toJSONSchema(budgetFileSchema, {
+    target: 'draft-2020-12',
+    io: 'input',
+  }) as Record<string, unknown>;
+  return {
+    [file]: `${JSON.stringify(
+      {
+        $schema,
+        $id: `${SCHEMA_ID_BASE}${file}`,
+        title: 'gcp-spend-protection budget file',
+        description:
+          'One Cloud Billing budget per project, written by gcp-spend-protection in mutationMode gitops (HOW_TO_INTEGRATE.md).',
+        ...rest,
+      },
+      null,
+      2,
+    )}\n`,
+  };
+}

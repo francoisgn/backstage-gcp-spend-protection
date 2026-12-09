@@ -1,0 +1,206 @@
+# How to integrate backstage-gcp-spend-protection into your Backstage
+
+> **Status: skeleton, pre-alpha.** The structure and the checks below are stable; what depends on code not written
+> yet is marked `🚧 Planned (LOT-00N)`. Nothing in this playbook may be filled in from memory: each lot
+> ([docs/LOTS.md](docs/LOTS.md)) adds its part and cites its sources.
+
+This is a playbook for a **human platform engineer** and for a **coding agent** working on their behalf, in the
+repository of the company that owns the Backstage instance and the Cloud Billing account. Follow the phases in order.
+Each step has the same shape: **Inputs**, **Do**, **Outputs**, **Stop and ask the operator if**.
+
+Rules for the agent, all phases:
+- You are in the **adopter's** repository, not in this one. Write only files the step names, on a branch, in a draft PR.
+- Never write a credential (key, token, service-account JSON) in a file, a PR, a comment or a log. Google access is
+  ADC or workload identity federation; other secrets come from environment variables (`${VAR}`).
+- Never guess a billing account, a project id, an environment name or a service account: read it, or ask.
+- **Keep `gcpSpendProtection.mode: shadow`** until phase 6 is green and the operator says otherwise. Never configure
+  billing account unlinking: the plugin does not offer it, on purpose (spec §5.3).
+- Keep a short log of what you found and decided; phase 7 reports from it.
+
+## Overview
+
+| Phase | Goal | Main output |
+|---|---|---|
+| 0 | Prerequisites are met | A go / no-go from the operator |
+| 1 | Inspect the target infrastructure | A written inventory (no files in the repo yet) |
+| 2 | Provision the billing signals (IaC) | Billing export, Pub/Sub topic and OIDC push subscription |
+| 3 | Grant least-privilege IAM | Bindings from `templates/terraform/` |
+| 4 | Install and configure the Backstage packages | Backend and frontend wired, `app-config` filled |
+| 5 | CI jobs (GitOps mode only) | Jobs from `templates/ci/` |
+| 6 | Verify, in shadow mode | A checklist, all green or explained |
+| 7 | Report upstream | Issues for every gap found |
+
+## Phase 0. Prerequisites
+
+- Backstage on the **New Backend System**, release close to `backstage.json` of this repository (1.57.4).
+- **gcp-core** installed and configured (project access resolver, BigQuery reader, GitOps and ITSM if used): see the
+  gcp-core repository's own playbook.
+- PostgreSQL as the Backstage database (SQLite is not supported).
+- **Stop and ask** if any of these is missing: the plugin cannot scope projects without gcp-core.
+
+## Phase 1. Inspect the target infrastructure
+
+1. **Billing account**: its id and currency (amounts are never converted). Whether it is a reseller account: native
+   spend caps are not available to reseller accounts (ADR 0003). **Stop and ask** for the id; never read it from a
+   screenshot or guess it.
+2. **Billing export**: is the *standard usage cost* export to BigQuery enabled, in which `<project>.<dataset>.<table>`
+   and location? ([Set up export](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-setup)).
+3. **Environments**: which environment names the company uses and how gcp-core resolves a project's environment.
+   They become the keys of `gcpSpendProtection.environments`.
+4. **Write path**: budgets changed directly through the API (`mutationMode: api`) or through merge requests to the IaC
+   repository (`mutationMode: gitops`, needs gcp-core GitOps)? **Stop and ask.**
+5. **ITSM** (Jira Data Center, Jira Cloud, GitLab or GitHub issues, webhook) for exception approvals and enforcement
+   records, through gcp-core.
+
+## Phase 2. Provision the billing signals (IaC, in the adopter's landing zone)
+
+- A Pub/Sub topic for budget notifications, and a **push subscription with OIDC authentication** to
+  `https://<backstage-host>/api/gcp-spend-protection/v1/pubsub/budget`, with a dedicated service account and an
+  explicit audience ([Authenticate push](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions)).
+  **Publishing on that topic is a trust boundary**: the token authenticates your subscription, not the publisher, so
+  whoever may publish there is trusted for budget alerts (and for any enforcement a later lot wires to them). Put the
+  topic in a project of its own with no broad role (owner, editor, Pub/Sub administrator or publisher); see
+  [docs/iam-permissions.md](docs/iam-permissions.md) › "The budget topic is a trust boundary". **Stop and ask** if the
+  only possible project has broad editors.
+- The billing export dataset readable by the plugin's service account.
+- `templates/terraform/` (`main.tf` IAM bindings, `pubsub.tf` topic and OIDC push subscription): reference snippets
+  where every value is a variable; adapt names, never copy values from this repo.
+- **Stop and ask** before creating anything in a shared landing zone.
+
+## Phase 3. IAM
+
+Grant exactly what [docs/iam-permissions.md](docs/iam-permissions.md) lists, on the resources it names, to the
+Backstage backend's service account. Enforcement roles are granted only if a hard-cap provider will be used.
+**Stop and ask** before any binding on the billing account. `templates/terraform/main.tf` also grants
+`pubsub.topics.setIamPolicy` on the notification topic only, through a one-permission custom role, to the backend
+(`mutationMode: api`) and, when `pipeline_sa_email` is set, to your IaC pipeline (`gitops`); **stop and ask** if your
+organization does not allow custom roles (docs/iam-permissions.md says what to grant instead). The identities that
+hold `pubsub.topics.setIamPolicy` on the topic can grant themselves the right to publish on it: keep them to those
+two. In `mutationMode: gitops` with `pubsub.enabled`, the backend also needs `billing.budgets.list` on the billing
+account (read only) for `pubsub.verifyBudget` (phase 5); **stop and ask** before that binding too.
+
+## Phase 4. Install and configure the Backstage packages
+
+1. Add `@gcp-backstage/backstage-plugin-gcp-spend-protection-backend` to the backend and
+   `@gcp-backstage/backstage-plugin-gcp-spend-protection` to the app (`templates/backend-wiring.ts`,
+   `templates/frontend-wiring.tsx`: the new frontend system feature, or `GcpSpendProtectionPage` routed at
+   `/gcp-spend` in a legacy app). The packages are not published to npm yet (`docs/DECISIONS.md` ›
+   `npm.publication`): consume them as a git dependency pinned to a commit. The backend needs PostgreSQL (its Knex
+   migrations run on start), the catalog (the signed-in user's e-mail is read from `spec.profile.email`) and the
+   gcp-core service (`gcpCoreServiceRef`; without `gcpCore` config it is fully simulated).
+2. Grant the Backstage permissions of [docs/iam-permissions.md](docs/iam-permissions.md) › Backstage permissions in
+   the company's permission policy. **Stop and ask** who gets `gcp.spend.admin.manage`.
+3. Copy the keys you need from `templates/app-config.example.yaml` into the company's `app-config.yaml`; keep
+   `mode: shadow`; read ids from environment variables.
+   Booleans and numbers may come from environment variables as text: `"true"`/`"false"` in any case and decimal
+   strings are accepted (gcp-core `configBoolean`/`configNumber`); any other value of a boolean or number key (`yes`,
+   `1`, `1,5`, an empty string), and an unknown value of a fixed list (`mode`, `mutationMode`, `pacing.mode`,
+   `allowedCapModes`, `enforcement.defaultProvider`), stops the backend at start with the key path, so a typo never
+   switches a safeguard to a default. A well-typed value out of range is logged by path and replaced by its default.
+
+## Phase 5. CI jobs (GitOps mode only)
+
+**Inputs**: the budgets repository (`gcpSpendProtection.gitops.repository`), its CI platform, the IaC pipeline that
+applies budgets. **Do**:
+1. Copy `schemas/budget-file.schema.json` of the plugin release you run into the budget files' directory (default
+   `gcp-spend-budgets/`), and update it with the plugin.
+2. Add the validation job: `templates/ci/github/validate-budget-files.yml` (to `.github/workflows/`) or
+   `templates/ci/gitlab/validate-budget-files.gitlab-ci.yml` (`include:` it). It needs no cloud access and no
+   secret; keep the pinned SHA (pin the GitLab image by digest in your copy).
+3. Apply the merged files with your IaC: `templates/terraform/budgets.tf` builds one `google_billing_budget` per file,
+   the same budget as `mutationMode: api`. Its identity needs `roles/billing.costsManager` on the billing account,
+   `pubsub.topics.setIamPolicy` on the notification topic and `resourcemanager.projects.get` on each project whose
+   file has no `projectNumber` (`docs/iam-permissions.md`), through workload identity federation bound to one
+   protected branch, never a key. Keep the file's `displayName`
+   (`gcp-spend-protection <project-id>`) as the budget's display name: the plugin never sees the id of a budget your
+   pipeline creates, so it ties the budget's first Pub/Sub notification to the project by that name and records its
+   id, only when the notification's billing account is the project's: `gcpSpendProtection.billingAccountId`, or else
+   the billing account gcp-core reports for the project. With neither, nothing is tied (the notifications are
+   stored without an alert): set `billingAccountId` in gitops mode. With `pubsub.verifyBudget: true` (the default)
+   the plugin also reads the budget back first (`billing.budgets.list` on the billing account, docs/iam-permissions.md):
+   it is tied only when the Budgets API shows the project's budget of that display name with that id, tracking
+   exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id.
+   `false` skips the read and trusts every publisher on the topic. **Never keep two budgets with the same display
+   name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
+   your IaC or delete it. The newest id replaces the recorded one, and an id once replaced is never tied again (it is
+   named in a backend warning).
+4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
+   never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
+   right beyond that repository.
+
+One change request per project is open at a time: a save made while it is open waits and is proposed once it is
+merged or closed (ADR 0006, proposed, #38); the page shows the state and the link. Each attempt opens its own branch
+(`gcp-spend/<project-id>-<epoch ms>`). The project id is written byte for byte in the title, commit message and
+description (`my-project-123456` included), so it can be copied and searched, unless a forge would read part of it
+as a reference: a `gh-<digits>` or `gl-<digits>` word, or a prefix you list in gcp-core's
+`gcpCore.referencePrefixes` (`*`: every digit run after a hyphen), gets a zero-width space before its digits. The requester e-mail of the "Requested by" line follows the same rule.
+A change request of the latest save **closed without merge** ends in `REFUSED`:
+the run reports the project failed, nothing is reopened (even when a Git host error interrupted the polling), and
+the next save of the project proposes again. A change
+request opened by a run that could not record it is named in the backend log (it stays open; close it by hand) and
+the next attempt, after the retry delay (5 minutes, doubling up to 6 hours: each attempt is counted before it
+writes), opens a new one.
+
+## Phase 6. Verify, in shadow mode
+
+- `GET /api/gcp-spend-protection/v1/health` answers `{"status":"ok"}`.
+- `GET /api/gcp-spend-protection/v1/projects`, signed in, lists only the projects gcp-core grants you; another
+  project id in `GET /v1/projects/:projectId` answers 404; without `gcp.spend.project.read` the answer is 403.
+- `PUT /api/gcp-spend-protection/v1/projects/<gcp-project-id>/policy` with a threshold inside the environment's
+  `minSelfServiceThreshold`..`maxSelfServiceThreshold` answers 200 and appears in `spend_audit_log`; above the
+  ceiling with a `justification` it answers 202 (exception request, policy unchanged; the same requester's next save
+  updates it, another requester's answers 409 `REQUEST_PENDING`, ADR 0007); a refused change answers 422
+  with the guardrail code in `error.details.reason`; the 200 answer carries `budgetSync: "PENDING"`.
+- The `budget-sync` job runs on `budgetSync.scheduleCron` (default every 10 minutes, one instance at a time). In shadow
+  mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
+  `mutationMode: api` it creates or updates one budget per project (state `SYNCED`; a failure is retried with a
+  growing delay, 5 minutes up to 6 hours; before creating it looks for the project's budget by display name,
+  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated;
+  it updates a budget only when it is on the resolved billing account and tracks that one project, otherwise it
+  leaves that budget untouched and creates the project's own);
+  with `mutationMode: gitops` it opens one change request (state `AWAITING_MERGE`, then `SYNCED` once merged,
+  `REFUSED` once closed without merge; a GitOps provider error is `FAILED`, retried with the same delays, and named
+  in the job run). A change request is audited twice, in two logs: `budget.sync` in `spend_audit_log` (the plugin's
+  decision) and `gcpcore.gitops.change_request.open` in gcp-core's audit log when you pass `overrides.audit` (the
+  provider's write); give gcp-core its own table, not `spend_audit_log`. The backend refuses to start in
+  `mode: active` with gcp-core shadow mode off while gcp-core's clients or GitOps provider are simulated (the error
+  names the key).
+- `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency, environment guardrails and
+  `canManage` (the caller holds `gcp.spend.admin.manage`; additive field);
+  `GET /v1/requests` lists only the caller's own exception requests.
+- An exception request (202 above) is sent once to `notifications.finopsRecipients` by the `spend-notify` job (every
+  5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core
+  only logs (`gcpCore.notifications.mode: log`, its default) or runs in shadow, or when neither recipients nor ITSM
+  are configured, nothing is delivered: the job counts the request `skipped` and keeps it pending (retried with the
+  same growing delay, at most every 6 hours), so it is sent once a real channel is live. A failed mail or ITSM event
+  is logged with its error code; the mail waits for the ticket unless gcp-core refuses the event as invalid
+  (`INVALID_REQUEST`), then it goes out without a ticket and only the event is retried. The mail and the ITSM event
+  (with or without a ticket key from the hook) are each sent once, even when the other one is retried. A request its
+  requester changes while the job runs is not marked notified with the older amount: the new amount is sent on the
+  next run.
+- The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
+  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
+  where the environment allows it, with its impact warning and confirmation).
+- With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
+  test budget message is accepted once and a redelivery (same `messageId`) is not counted twice. A notification of a
+  budget the plugin does not know by id is tied to a project only in `mutationMode: gitops`, by its display name
+  `gcp-spend-protection <project-id>` of a configured project and the project's billing account, once the Budgets
+  API shows that budget as the project's (`pubsub.verifyBudget`, phase 5); a test message with an invented budget id
+  is stored without an alert and ties nothing; in
+  `mutationMode: api` only the `budget-sync` job records a budget, so a notification that arrives before the first
+  sync is stored without an alert. Any other unknown budget is stored without an alert.
+- With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL
+  advisory lock) and records the export freshness; the job summary is logged. Each query is capped by
+  `billingExport.maxBytesBilled`; a run that reaches the 100 000-row limit fails (see the job runs) rather than
+  truncating.
+- Whenever `gcpSpendProtection` is configured, the `alert-resolve` job runs every 30 minutes (one instance at a time)
+  and resolves alerts of a past month or without a signal for `alerts.quietHoursToResolve` hours, with or without the
+  billing export.
+
+## Phase 7. Report upstream
+
+**Upstream first** (SUITE.md §7): every problem, missing hook or hard-coded value found during these phases is
+reported upstream with the Fork change, bug or feature form of
+[gcp-backstage-plugins/backstage-gcp-spend-protection](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/new/choose)
+**before** any local patch, public-safe (no company name, id or URL). A local patch without an upstream issue is a
+defect of the integration.

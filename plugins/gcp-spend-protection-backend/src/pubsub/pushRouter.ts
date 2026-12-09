@@ -1,0 +1,254 @@
+/**
+ * `POST /v1/pubsub/budget`: Cloud Billing budget notifications pushed by Pub/Sub (ADR 0002). Body format and the
+ * acknowledging status codes (102, 200, 201, 202, 204) per https://docs.cloud.google.com/pubsub/docs/push; payload
+ * per https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications (read 2026-12-06): the data
+ * carries `budgetDisplayName`, the attributes `billingAccountId` and `budgetId`.
+ *
+ * A notification is tied to a project by its budget id. In `mutationMode: api` only the budget-sync job records a
+ * budget id (the budget it created or found by its own scoped list); a notification never does. In `mutationMode:
+ * gitops` the adopter's IaC applies the budget file, so a budget the plugin does not know by id is tied by its display
+ * name, `gcp-spend-protection <project-id>`, on its first notification, and its id is recorded (issue #16), only when:
+ * the notification names a billing account, that account is the project's (`gcpSpendProtection.billingAccountId`, or
+ * gcp-core's project data; neither known: nothing is learned), the id was never tied to the project before (two
+ * budgets with one display name never flip the recorded id), and the recorded value is still the one read
+ * (compare-and-set).
+ *
+ * Trust boundary (issue #44, ADR 0002 amendment of 2026-12-07): the OIDC token authenticates the push subscription,
+ * not who published the message, so whoever may publish on the budget topic can write any notification. In gitops
+ * mode a budget id is therefore tied only once the Budgets API shows it (`budgets.list` of the notified account with
+ * `scope` set to the project, the budget-sync job's own lookup): same display name, same id, tracking exactly the
+ * project. `gcpSpendProtection.pubsub.verifyBudget: false` switches the read off (then every publisher is trusted).
+ */
+import { LoggerService } from '@backstage/backend-plugin-api';
+import {
+  billingAccountIdOf,
+  budgetDisplayName,
+  budgetIsOwnedBy,
+  BudgetNotification,
+  budgetNotificationToSignals,
+  parseBudgetNotification,
+  projectIdFromBudgetDisplayName,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import express from 'express';
+import Router from 'express-promise-router';
+import { z } from 'zod';
+import type { BudgetsClient } from '../budgets/budgetsClient';
+import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
+import type { PushVerifier } from './oidcVerifier';
+
+export interface PushDeps {
+  logger: LoggerService;
+  verify: PushVerifier;
+  store: Pick<
+    SpendStore,
+    | 'findPolicyByBudgetId'
+    | 'getPolicy'
+    | 'setBudgetResource'
+    | 'budgetWasTiedTo'
+    | 'recordBudgetNotification'
+  >;
+  /** `gcpSpendProtection.mutationMode`: only gitops ties a budget to its project from a notification. */
+  mutationMode: 'api' | 'gitops';
+  /** `gcpSpendProtection.billingAccountId`: the account a learned budget must belong to. */
+  billingAccountId?: string;
+  /**
+   * gitops: reads a budget back before it is tied to a project. Undefined only with
+   * `gcpSpendProtection.pubsub.verifyBudget: false`.
+   */
+  budgets?: Pick<BudgetsClient, 'findByDisplayName'>;
+  /** The project's billing account and number from gcp-core (the account is used when `billingAccountId` is not set). */
+  lookupProject(
+    projectId: string,
+  ): Promise<{ billingAccountId?: string; projectNumber?: string } | undefined>;
+  now: () => Date;
+}
+
+const RESOURCE_ID = /^[A-Za-z0-9_-]+$/;
+
+/** The billing account a budget of the project must belong to, or undefined when it cannot be checked. */
+async function expectedAccount(
+  deps: PushDeps,
+  projectId: string,
+): Promise<string | undefined> {
+  if (deps.billingAccountId) return billingAccountIdOf(deps.billingAccountId);
+  try {
+    return billingAccountIdOf(
+      (await deps.lookupProject(projectId))?.billingAccountId,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the Budgets API holds `name` as the project's budget: the budget of the account scoped to the project with
+ * the plugin's display name has that very name and tracks exactly the project. Any failure answers false.
+ */
+async function budgetIsOnGoogle(
+  deps: PushDeps,
+  projectId: string,
+  account: string,
+  name: string,
+): Promise<boolean> {
+  if (!deps.budgets) return true;
+  try {
+    let projectNumber: string | undefined;
+    try {
+      projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
+    } catch {
+      projectNumber = undefined;
+    }
+    const listed = await deps.budgets.findByDisplayName(
+      account,
+      budgetDisplayName(projectId),
+      `projects/${projectId}`,
+    );
+    return (
+      !!listed &&
+      listed.name === name &&
+      budgetIsOwnedBy(
+        listed,
+        { billingAccountId: account, projectId, projectNumber },
+        { scopeListed: true },
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** gitops only: ties a budget the plugin does not know by id to its project through its display name. */
+async function learnBudget(
+  deps: PushDeps,
+  n: BudgetNotification,
+): Promise<ProjectPolicy | undefined> {
+  if (deps.mutationMode !== 'gitops') return undefined;
+  const projectId = projectIdFromBudgetDisplayName(n.budgetDisplayName);
+  const account = billingAccountIdOf(n.billingAccountId);
+  if (!projectId || !account || !RESOURCE_ID.test(n.budgetId)) {
+    return undefined;
+  }
+  const policy = await deps.store.getPolicy(projectId);
+  if (!policy) return undefined;
+  const expected = await expectedAccount(deps, projectId);
+  if (account !== expected) {
+    deps.logger.info(
+      `Budget ${n.budgetId} not tied to ${projectId}: ${
+        expected ? 'another billing account' : 'no billing account to check'
+      }`,
+    );
+    return undefined;
+  }
+  if (
+    policy.budgetResourceName &&
+    (await deps.store.budgetWasTiedTo(projectId, n.budgetId))
+  ) {
+    deps.logger.warn(
+      `Budget ${n.budgetId} carries the display name of ${projectId} but was replaced by ${policy.budgetResourceName}: two budgets share the name, delete or import the older one`,
+    );
+    return undefined;
+  }
+  const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
+  if (!(await budgetIsOnGoogle(deps, projectId, account, name))) {
+    deps.logger.warn(
+      `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (or could not be read)`,
+    );
+    return undefined;
+  }
+  const set = await deps.store.setBudgetResource(
+    projectId,
+    name,
+    policy.budgetResourceName,
+  );
+  if (!set) return undefined; // recorded meanwhile by another writer: theirs stands
+  deps.logger.info(
+    `Budget ${n.budgetId} tied to ${projectId} by its display name`,
+  );
+  return { ...policy, budgetResourceName: name };
+}
+
+const pushBodySchema = z.object({
+  message: z
+    .object({
+      data: z.string().min(1),
+      attributes: z.record(z.string(), z.string()).optional(),
+      messageId: z.string().min(1).optional(),
+      message_id: z.string().min(1).optional(),
+    })
+    .refine(m => m.messageId || m.message_id, {
+      message: 'messageId is required',
+    }),
+  subscription: z.string().optional(),
+});
+
+const badRequest = (res: express.Response, message: string) =>
+  res.status(400).json({ error: { code: 'INVALID_REQUEST', message } });
+
+export function createPushRouter(deps: PushDeps): express.Router {
+  const router = Router();
+  router.use(express.json({ limit: '64kb' }));
+
+  router.post('/v1/pubsub/budget', async (req, res) => {
+    const verdict = await deps.verify(req.header('authorization'));
+    if (!verdict.ok) {
+      deps.logger.warn(`Refused a budget push request: ${verdict.reason}`);
+      res.status(401).json({
+        error: { code: 'UNAUTHENTICATED', message: 'invalid push token' },
+      });
+      return;
+    }
+    const body = pushBodySchema.safeParse(req.body);
+    if (!body.success) {
+      badRequest(res, 'not a Pub/Sub push message');
+      return;
+    }
+    const message = body.data.message;
+    const messageId = (message.messageId ?? message.message_id)!;
+    let data: unknown;
+    try {
+      data = JSON.parse(Buffer.from(message.data, 'base64').toString('utf8'));
+    } catch {
+      badRequest(res, 'message data is not base64-encoded JSON');
+      return;
+    }
+    const parsed = parseBudgetNotification(data, message.attributes ?? {});
+    if (!parsed.ok) {
+      badRequest(res, 'not a budget notification');
+      return;
+    }
+    const n = parsed.value;
+    const policy =
+      (await deps.store.findPolicyByBudgetId(n.budgetId)) ??
+      (await learnBudget(deps, n));
+    const now = deps.now();
+    if (!policy) {
+      // Acknowledged: a budget this plugin does not manage must not be redelivered forever.
+      deps.logger.info(
+        `Budget notification for an unknown budget ${n.budgetId}: stored, no alert`,
+      );
+    }
+    // The notification carries an actual threshold, a forecast one, both, or none (a status update).
+    let kind = 'STATUS';
+    if (n.alertThresholdExceeded !== undefined) kind = 'ACTUAL';
+    else if (n.forecastThresholdExceeded !== undefined) kind = 'FORECAST';
+    const fraction = n.alertThresholdExceeded ?? n.forecastThresholdExceeded;
+    // One transaction (store): a redelivery, even concurrent, is a duplicate and raises nothing; a failing signal
+    // rolls the event back and answers 500, so Pub/Sub redelivers.
+    await deps.store.recordBudgetNotification(
+      {
+        messageId,
+        projectId: policy?.projectId ?? null,
+        budgetId: n.budgetId,
+        costAmount: n.costAmount,
+        budgetAmount: n.budgetAmount,
+        thresholdPct:
+          fraction === undefined ? null : Math.round(fraction * 100),
+        kind,
+        receivedAt: now,
+      },
+      policy ? budgetNotificationToSignals(n, policy.projectId, now) : [],
+    );
+    res.status(204).end();
+  });
+  return router;
+}

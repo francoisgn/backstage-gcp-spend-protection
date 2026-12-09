@@ -1,0 +1,680 @@
+import { mockServices } from '@backstage/backend-test-utils';
+import express from 'express';
+import request from 'supertest';
+import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { createSimulatedBudgetsClient } from '../budgets/budgetsClient';
+import { createPushRouter, PushDeps } from './pushRouter';
+
+const now = new Date('2026-11-10T08:00:00Z');
+
+const notification = {
+  budgetDisplayName: 'spend-protection demo-project-001',
+  costAmount: 910,
+  costIntervalStart: '2026-11-01T00:00:00Z',
+  budgetAmount: 1000,
+  budgetAmountType: 'SPECIFIED_AMOUNT',
+  alertThresholdExceeded: 0.9,
+  currencyCode: 'EUR',
+};
+const push = (
+  data: unknown,
+  attributes: Record<string, string> = {
+    budgetId: 'b-123',
+    schemaVersion: '1.0',
+  },
+  messageId = 'm-1',
+) => ({
+  message: {
+    data: Buffer.from(
+      typeof data === 'string' ? data : JSON.stringify(data),
+    ).toString('base64'),
+    attributes,
+    messageId,
+    publishTime: '2026-11-10T07:59:00Z',
+  },
+  subscription:
+    'projects/<gcp-project-id>/subscriptions/spend-protection-budget-push',
+});
+
+type Policy = { projectId: string; budgetResourceName: string | null };
+
+/** The budget the adopter's IaC applied for demo-project-002, as the Budgets API returns it. */
+const IAC_BUDGET: CloudBillingBudget = {
+  name: 'billingAccounts/000000-000000-000000/budgets/tf-budget-9',
+  displayName: 'gcp-spend-protection demo-project-002',
+  budgetFilter: { projects: ['projects/demo-project-002'] },
+  amount: { specifiedAmount: { currencyCode: 'EUR', units: '1000', nanos: 0 } },
+  thresholdRules: [],
+};
+
+function setup(
+  verifyOk = true,
+  options: {
+    mutationMode?: 'api' | 'gitops';
+    billingAccountId?: string;
+    policies?: Policy[];
+    /** Billing account gcp-core reports for a project (undefined: unknown project). */
+    projectAccounts?: Record<string, string>;
+    /** Project number gcp-core reports for a project. */
+    projectNumbers?: Record<string, string>;
+    /** Budgets the Budgets API holds (default: the IaC budget); 'off': `pubsub.verifyBudget: false`. */
+    budgets?: CloudBillingBudget[] | 'off';
+  } = {},
+) {
+  const budgets = createSimulatedBudgetsClient();
+  for (const b of options.budgets === 'off'
+    ? []
+    : options.budgets ?? [IAC_BUDGET]) {
+    budgets.budgets.set(b.name!, JSON.parse(JSON.stringify(b)));
+  }
+  const policies = new Map<string, Policy>(
+    (
+      options.policies ?? [
+        {
+          projectId: 'demo-project-001',
+          budgetResourceName:
+            'billingAccounts/000000-000000-000000/budgets/b-123',
+        },
+      ]
+    ).map(p => [p.projectId, { ...p }]),
+  );
+  const events = new Map<string, unknown>();
+  const signals: unknown[] = [];
+  let apply = async (_s: unknown): Promise<void> => {};
+  const deps: PushDeps = {
+    logger: mockServices.logger.mock(),
+    now: () => now,
+    verify: jest.fn(async () =>
+      verifyOk
+        ? { ok: true as const }
+        : { ok: false as const, reason: 'wrong_audience' as const },
+    ),
+    mutationMode: options.mutationMode ?? 'api',
+    billingAccountId: options.billingAccountId,
+    budgets: options.budgets === 'off' ? undefined : budgets,
+    lookupProject: jest.fn(async (projectId: string) =>
+      options.projectAccounts?.[projectId] === undefined &&
+      options.projectNumbers?.[projectId] === undefined
+        ? undefined
+        : {
+            billingAccountId: options.projectAccounts?.[projectId],
+            projectNumber: options.projectNumbers?.[projectId],
+          },
+    ),
+    store: {
+      async findPolicyByBudgetId(id: string) {
+        return [...policies.values()].find(
+          p => p.budgetResourceName?.split('/').pop() === id,
+        ) as any;
+      },
+      async getPolicy(projectId: string) {
+        const p = policies.get(projectId);
+        return (p ? { ...p } : undefined) as any;
+      },
+      async setBudgetResource(
+        projectId: string,
+        name: string,
+        expected?: string | null,
+      ) {
+        const p = policies.get(projectId);
+        if (!p) return false;
+        if (expected !== undefined && p.budgetResourceName !== expected) {
+          return false;
+        }
+        p.budgetResourceName = name;
+        return true;
+      },
+      async budgetWasTiedTo(projectId: string, budgetId: string) {
+        return [...events.values()].some(
+          (e: any) => e.projectId === projectId && e.budgetId === budgetId,
+        );
+      },
+      // Mirrors the store's transaction: duplicate → nothing; a failing signal → nothing stored.
+      async recordBudgetNotification(e: any, raised: any[]) {
+        if (events.has(e.messageId)) return 'duplicate' as const;
+        const applied: unknown[] = [];
+        for (const s of raised) {
+          await apply(s);
+          applied.push(s);
+        }
+        signals.push(...applied);
+        events.set(e.messageId, e);
+        return 'inserted' as const;
+      },
+    },
+  };
+
+  const app = express();
+  app.use(createPushRouter(deps));
+  const failSignals = () => {
+    apply = async () => {
+      throw new Error('database down');
+    };
+  };
+  return { app, deps, events, signals, failSignals, policies, budgets };
+}
+
+describe('POST /v1/pubsub/budget', () => {
+  describe('a budget the plugin did not create (gitops: applied by the IaC pipeline) is matched by display name', () => {
+    const tfNotification = {
+      ...notification,
+      budgetDisplayName: 'gcp-spend-protection demo-project-002',
+    };
+    const tfAttributes = {
+      budgetId: 'tf-budget-9',
+      billingAccountId: '000000-000000-000000',
+      schemaVersion: '1.0',
+    };
+    const unlearned = [
+      { projectId: 'demo-project-002', budgetResourceName: null },
+    ];
+
+    const ACCOUNT = '000000-000000-000000';
+    const send = (
+      app: express.Express,
+      attrs: Record<string, string> = tfAttributes,
+      messageId = 'm-1',
+      data: unknown = tfNotification,
+    ) =>
+      request(app)
+        .post('/v1/pubsub/budget')
+        .set('authorization', 'Bearer t')
+        .send(push(data, attrs, messageId));
+
+    it.each([
+      ['the configured billing account', { billingAccountId: ACCOUNT }],
+      [
+        "the project's billing account from gcp-core",
+        { projectAccounts: { 'demo-project-002': ACCOUNT } },
+      ],
+    ])(
+      'gitops: learns the budget id on the first notification, checked against %s, and raises the alert',
+      async (_c, extra) => {
+        const { app, signals, policies, events } = setup(true, {
+          mutationMode: 'gitops',
+          policies: unlearned,
+          ...extra,
+        });
+        const res = await send(app);
+        expect(res.status).toBe(204);
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+          'billingAccounts/000000-000000-000000/budgets/tf-budget-9',
+        );
+        expect(events.get('m-1')).toMatchObject({
+          projectId: 'demo-project-002',
+        });
+        expect(signals).toEqual([
+          expect.objectContaining({ projectId: 'demo-project-002' }),
+        ]);
+      },
+    );
+
+    it('gitops: a budget recreated by the pipeline (new id) replaces the stale one', async () => {
+      const { app, signals, policies } = setup(true, {
+        mutationMode: 'gitops',
+        billingAccountId: ACCOUNT,
+        policies: [
+          {
+            projectId: 'demo-project-002',
+            budgetResourceName:
+              'billingAccounts/000000-000000-000000/budgets/tf-old',
+          },
+        ],
+      });
+      await send(app);
+      expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+        'billingAccounts/000000-000000-000000/budgets/tf-budget-9',
+      );
+      expect(signals).toHaveLength(1);
+    });
+
+    it('gitops, pubsub.verifyBudget false: two budgets with the same display name never flip the recorded id; the older one is named in a warning', async () => {
+      const { app, signals, policies, deps } = setup(true, {
+        mutationMode: 'gitops',
+        billingAccountId: ACCOUNT,
+        policies: unlearned,
+        budgets: 'off',
+      });
+      const ids = ['aaa', 'bbb', 'aaa', 'bbb', 'aaa'];
+      for (const [i, budgetId] of ids.entries()) {
+        await send(app, { ...tfAttributes, budgetId }, `m-${i}`);
+      }
+      expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+        'billingAccounts/000000-000000-000000/budgets/bbb',
+      );
+      // aaa (first), bbb (replaces it), bbb again: aaa never raises an alert once replaced.
+      expect(signals).toHaveLength(3);
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('aaa'),
+      );
+    });
+
+    it('api: never learns a budget from a notification; the budget-sync job records the budget it manages', async () => {
+      for (const policies of [
+        unlearned,
+        [
+          {
+            projectId: 'demo-project-002',
+            budgetResourceName:
+              'billingAccounts/000000-000000-000000/budgets/mine',
+          },
+        ],
+      ]) {
+        const {
+          app,
+          signals,
+          policies: after,
+          deps,
+        } = setup(true, {
+          billingAccountId: ACCOUNT,
+          projectAccounts: { 'demo-project-002': ACCOUNT },
+          policies,
+        });
+        const res = await send(app);
+        expect(res.status).toBe(204);
+        expect(after.get('demo-project-002')?.budgetResourceName).toBe(
+          policies[0].budgetResourceName,
+        );
+        expect(signals).toEqual([]);
+        expect(deps.lookupProject).not.toHaveBeenCalled();
+      }
+    });
+
+    it('gitops: a budget recorded meanwhile by another writer is kept (compare-and-set), the notification raises nothing', async () => {
+      const { app, signals, policies, deps } = setup(true, {
+        mutationMode: 'gitops',
+        billingAccountId: ACCOUNT,
+        policies: unlearned,
+      });
+      const getPolicy = deps.store.getPolicy;
+      deps.store.getPolicy = async id => {
+        const read = await getPolicy(id);
+        policies.get(id)!.budgetResourceName =
+          'billingAccounts/000000-000000-000000/budgets/other-writer';
+        return read;
+      };
+      expect((await send(app)).status).toBe(204);
+      expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+        'billingAccounts/000000-000000-000000/budgets/other-writer',
+      );
+      expect(signals).toEqual([]);
+    });
+
+    it.each([
+      [
+        'another billing account than the configured one',
+        { billingAccountId: '111111-111111-111111' },
+        tfAttributes,
+        tfNotification,
+      ],
+      [
+        "another billing account than the project's, from gcp-core",
+        { projectAccounts: { 'demo-project-002': '111111-111111-111111' } },
+        tfAttributes,
+        tfNotification,
+      ],
+      [
+        'no account to check against (none configured, gcp-core does not know the project)',
+        {},
+        tfAttributes,
+        tfNotification,
+      ],
+      [
+        'a notification without a billing account, even with one configured',
+        { billingAccountId: ACCOUNT },
+        { budgetId: 'tf-budget-9' },
+        tfNotification,
+      ],
+      [
+        'a billing account that is not an account id',
+        { projectAccounts: { 'demo-project-002': 'x/../y' } },
+        { ...tfAttributes, billingAccountId: 'x/../y' },
+        tfNotification,
+      ],
+      [
+        'a display name the plugin does not write',
+        { billingAccountId: ACCOUNT },
+        tfAttributes,
+        { ...notification, budgetDisplayName: 'team budget demo-project-002' },
+      ],
+      [
+        'a project without a policy',
+        { billingAccountId: ACCOUNT },
+        tfAttributes,
+        {
+          ...notification,
+          budgetDisplayName: 'gcp-spend-protection demo-project-003',
+        },
+      ],
+      [
+        'a budget id that is not a resource id',
+        { billingAccountId: ACCOUNT },
+        { ...tfAttributes, budgetId: 'x/../y' },
+        tfNotification,
+      ],
+    ])(
+      'gitops: stores without alert and learns nothing: %s',
+      async (_c, extra, attrs, data) => {
+        const { app, signals, policies, events } = setup(true, {
+          mutationMode: 'gitops',
+          policies: unlearned,
+          ...extra,
+        });
+        const res = await send(
+          app,
+          attrs as Record<string, string>,
+          'm-1',
+          data,
+        );
+        expect(res.status).toBe(204);
+        expect(events.size).toBe(1);
+        expect(signals).toEqual([]);
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+      },
+    );
+
+    describe("gitops: a budget is tied only once the Budgets API shows it is the project's (security hardening, #44)", () => {
+      const other = (
+        patch: Partial<CloudBillingBudget>,
+      ): CloudBillingBudget => ({
+        ...IAC_BUDGET,
+        ...patch,
+      });
+
+      it.each([
+        [
+          'the Budgets API holds no budget of that id',
+          [] as CloudBillingBudget[],
+        ],
+        [
+          "the project's budget of that display name has another id",
+          [
+            other({
+              name: 'billingAccounts/000000-000000-000000/budgets/real-1',
+            }),
+          ],
+        ],
+        [
+          'the budget of that id tracks more than the project',
+          [
+            other({
+              budgetFilter: {
+                projects: [
+                  'projects/demo-project-002',
+                  'projects/demo-project-003',
+                ],
+              },
+            }),
+          ],
+        ],
+      ])(
+        'stores without alert and ties nothing when %s',
+        async (_c, onGoogle) => {
+          const { app, signals, policies, events, deps } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+            budgets: onGoogle,
+          });
+          expect((await send(app)).status).toBe(204);
+          expect(events.size).toBe(1);
+          expect(signals).toEqual([]);
+          expect(
+            policies.get('demo-project-002')?.budgetResourceName,
+          ).toBeNull();
+          expect(deps.logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('tf-budget-9'),
+          );
+        },
+      );
+
+      it('a refused id does not block the real budget: its next notification is tied and alerts', async () => {
+        const { app, signals, policies } = setup(true, {
+          mutationMode: 'gitops',
+          billingAccountId: ACCOUNT,
+          policies: unlearned,
+        });
+        await send(app, { ...tfAttributes, budgetId: 'invented-1' }, 'm-1');
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+        await send(app, tfAttributes, 'm-2');
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+          IAC_BUDGET.name,
+        );
+        expect(signals).toHaveLength(1);
+      });
+
+      it('reads the budgets of the notified account scoped to the project, and checks the scope against the project number gcp-core knows', async () => {
+        const NUMBER = String(10 ** 11 + 7);
+        const byNumber = other({
+          budgetFilter: { projects: [`projects/${NUMBER}`] },
+        });
+        // No number known: the list scoped to the project vouches for a filter by number (budgets.list `scope`).
+        for (const [number, tied] of [
+          [NUMBER, true],
+          [String(10 ** 11 + 9), false],
+          [undefined, true],
+        ] as const) {
+          const { app, policies, budgets } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            projectNumbers: number ? { 'demo-project-002': number } : {},
+            policies: [
+              { projectId: 'demo-project-002', budgetResourceName: null },
+            ],
+            budgets: [],
+          });
+          const find = jest
+            .spyOn(budgets, 'findByDisplayName')
+            .mockResolvedValue(byNumber);
+          await send(app);
+          expect(find).toHaveBeenCalledWith(
+            ACCOUNT,
+            'gcp-spend-protection demo-project-002',
+            'projects/demo-project-002',
+          );
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            tied ? IAC_BUDGET.name : null,
+          );
+        }
+      });
+
+      it('with a configured account, a gcp-core lookup failure only loses the project number: the scoped read still vouches', async () => {
+        const { app, policies, deps } = setup(true, {
+          mutationMode: 'gitops',
+          billingAccountId: ACCOUNT,
+          policies: unlearned,
+        });
+        (deps.lookupProject as jest.Mock).mockRejectedValue(new Error('down'));
+        await send(app);
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+          IAC_BUDGET.name,
+        );
+      });
+
+      it('a Budgets API failure ties nothing and still acknowledges', async () => {
+        const { app, signals, policies, budgets } = setup(true, {
+          mutationMode: 'gitops',
+          billingAccountId: ACCOUNT,
+          policies: unlearned,
+        });
+        jest
+          .spyOn(budgets, 'findByDisplayName')
+          .mockRejectedValue(new Error('PERMISSION_DENIED'));
+        expect((await send(app)).status).toBe(204);
+        expect(signals).toEqual([]);
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+      });
+
+      it('pubsub.verifyBudget false: ties by display name and account alone, as before', async () => {
+        const { app, policies } = setup(true, {
+          mutationMode: 'gitops',
+          billingAccountId: ACCOUNT,
+          policies: unlearned,
+          budgets: 'off',
+        });
+        await send(app, { ...tfAttributes, budgetId: 'invented-1' });
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+          'billingAccounts/000000-000000-000000/budgets/invented-1',
+        );
+      });
+    });
+
+    it('gitops: a gcp-core lookup failure learns nothing and still acknowledges', async () => {
+      const { app, signals, policies, deps } = setup(true, {
+        mutationMode: 'gitops',
+        policies: unlearned,
+      });
+      (deps.lookupProject as jest.Mock).mockRejectedValue(new Error('down'));
+      expect((await send(app)).status).toBe(204);
+      expect(signals).toEqual([]);
+      expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+    });
+  });
+
+  it('stores a verified notification once and raises a BUDGET signal (204 = ack)', async () => {
+    const { app, events, signals } = setup();
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(notification));
+    expect(res.status).toBe(204);
+    expect(events.get('m-1')).toMatchObject({
+      projectId: 'demo-project-001',
+      budgetId: 'b-123',
+      thresholdPct: 90,
+      kind: 'ACTUAL',
+    });
+    expect(signals).toEqual([
+      expect.objectContaining({
+        signalType: 'BUDGET',
+        thresholdPct: 90,
+        severity: 'WARNING',
+        projectId: 'demo-project-001',
+      }),
+    ]);
+  });
+
+  it('acknowledges a redelivered message without a second signal', async () => {
+    const { app, signals } = setup();
+    await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(notification));
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(notification));
+    expect(res.status).toBe(204);
+    expect(signals).toHaveLength(1);
+  });
+
+  it('answers 401 and stores nothing when the token is refused', async () => {
+    const { app, events, deps } = setup(false);
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(notification));
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({
+      error: { code: 'UNAUTHENTICATED', message: 'invalid push token' },
+    });
+    expect(events.size).toBe(0);
+    expect(deps.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('wrong_audience'),
+    );
+  });
+
+  it('acknowledges an unknown budget (no retry storm), logs it, raises nothing', async () => {
+    const { app, signals, deps } = setup();
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(notification, { budgetId: 'b-unknown' }));
+    expect(res.status).toBe(204);
+    expect(signals).toHaveLength(0);
+    expect(deps.logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('b-unknown'),
+    );
+  });
+
+  it('answers 500 and stores no event when raising the signal fails, so Pub/Sub redelivers', async () => {
+    const { app, events, failSignals } = setup();
+    failSignals();
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(notification));
+    expect(res.status).toBe(500);
+    expect(events.size).toBe(0);
+  });
+
+  it('stores a forecast-only notification as FORECAST with its threshold', async () => {
+    const { app, events, signals } = setup();
+    const { alertThresholdExceeded: _a, ...rest } = notification;
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push({ ...rest, forecastThresholdExceeded: 1.0 }));
+    expect(res.status).toBe(204);
+    expect(events.get('m-1')).toMatchObject({
+      kind: 'FORECAST',
+      thresholdPct: 100,
+    });
+    expect(signals).toEqual([expect.objectContaining({ basis: 'FORECAST' })]);
+  });
+
+  it('acknowledges a notification without a crossed threshold without a signal', async () => {
+    const { app, signals, events } = setup();
+    const { alertThresholdExceeded: _a, ...quiet } = notification;
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(quiet));
+    expect(res.status).toBe(204);
+    expect(events.size).toBe(1);
+    expect(events.get('m-1')).toMatchObject({
+      kind: 'STATUS',
+      thresholdPct: null,
+    });
+    expect(signals).toHaveLength(0);
+  });
+
+  it.each([
+    ['no message', {}],
+    ['data that is not base64 JSON', push('not json')],
+    [
+      'a payload without costAmount',
+      push({ ...notification, costAmount: undefined }),
+    ],
+    [
+      'no messageId',
+      {
+        message: {
+          data: push(notification).message.data,
+          attributes: { budgetId: 'b-123' },
+        },
+      },
+    ],
+  ])('answers 400 on %s', async (_name, body) => {
+    const { app, signals } = setup();
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(body);
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('INVALID_REQUEST');
+    expect(signals).toHaveLength(0);
+  });
+
+  it('accepts the snake_case message_id form', async () => {
+    const { app, events } = setup();
+    const body = push(notification);
+    const { messageId, ...rest } = body.message;
+    const res = await request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send({ ...body, message: { ...rest, message_id: messageId } });
+    expect(res.status).toBe(204);
+    expect(events.has('m-1')).toBe(true);
+  });
+});

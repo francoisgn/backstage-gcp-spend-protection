@@ -1,0 +1,12 @@
+backstage-gcp-spend-protection
+Copyright 2026 The backstage-gcp-spend-protection authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party and vendored material
+- `.harness/` (the vendored Belayline agentic harness: docs, scripts, hooks, templates) is distributed under its own
+  MIT licence, kept unchanged in `.harness/LICENSE`. It is development tooling for this repository and is not part
+  of the plugin packages.
+- Google Cloud, Cloud Billing, BigQuery, Pub/Sub, Cloud Run, Compute Engine and Vertex AI are products and trademarks
+  of Google LLC; Backstage is a project of the Cloud Native Computing Foundation. This project is independent and not
+  affiliated with or endorsed by either.

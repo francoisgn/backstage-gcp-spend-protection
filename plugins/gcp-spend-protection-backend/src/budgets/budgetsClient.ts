@@ -1,0 +1,206 @@
+/**
+ * Cloud Billing Budget API v1 client (mutationMode: api; in gitops only `list`, for the push endpoint's read-back,
+ * #44), over gcp-core's authenticated HTTP client, and its simulated twin. Endpoints, from the REST reference
+ * (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets):
+ * - create: `POST https://billingbudgets.googleapis.com/v1/{parent=billingAccounts/*}/budgets`
+ *   (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/create);
+ * - patch: `PATCH https://billingbudgets.googleapis.com/v1/{budget.name=billingAccounts/*\/budgets/*}` with an optional
+ *   `updateMask` (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/patch);
+ * - get: `GET https://billingbudgets.googleapis.com/v1/{name=billingAccounts/*\/budgets/*}`;
+ * - list: `GET https://billingbudgets.googleapis.com/v1/{parent=billingAccounts/*}/budgets` with `scope`
+ *   (only a project scope, `projects/<id or number>`, is supported), `pageSize` ("The
+ *   default and maximum value are 100") and `pageToken`; the response holds `budgets[]` and `nextPageToken`
+ *   (https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/list; discovery
+ *   document `https://billingbudgets.googleapis.com/$discovery/rest?version=v1`, revision 20261201, read 2026-12-06).
+ * The budget's `etag` "validate[s] that the object is unchanged for a read-modify-write operation"; this client always
+ * sends the etag it read. The HTTP status of an etag mismatch is not stated in the Budget reference: gcp-core maps 409 to
+ * `CONFLICT`, which the budget-sync job retries once; any other error fails the project's sync and is retried later.
+ * Billing accounts are never unlinked from projects: this client has no such call (ADR 0003).
+ */
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import type { GcpHttpClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+
+export interface BudgetsClient {
+  /** The budget, or undefined when it no longer exists (deleted outside the plugin). */
+  get(name: string): Promise<CloudBillingBudget | undefined>;
+  create(
+    billingAccountId: string,
+    budget: CloudBillingBudget,
+  ): Promise<CloudBillingBudget>;
+  /** Patches the managed fields; `budget.name` and `budget.etag` are required. */
+  patch(budget: CloudBillingBudget): Promise<CloudBillingBudget>;
+  /**
+   * The budget of the billing account that tracks `scope` (`projects/<id or number>`) and carries `displayName`, if
+   * any: a budget created by an earlier run whose name could not be recorded is adopted, never created twice.
+   */
+  findByDisplayName(
+    billingAccountId: string,
+    displayName: string,
+    scope: string,
+  ): Promise<CloudBillingBudget | undefined>;
+}
+
+const BASE = 'https://billingbudgets.googleapis.com/v1';
+/** The documented maximum page size of `budgets.list`. */
+const LIST_PAGE_SIZE = 100;
+/** Bounds a list walk (100 pages of 100 budgets); a billing account with more is refused rather than read forever. */
+const LIST_MAX_PAGES = 100;
+const BUDGET_NAME = /^billingAccounts\/[A-Za-z0-9-]+\/budgets\/[A-Za-z0-9_-]+$/;
+const ACCOUNT_ID = /^[A-Za-z0-9-]+$/;
+/** Fields this plugin manages; every other field of the budget is left as it is. */
+const UPDATE_MASK =
+  'displayName,budgetFilter,amount,thresholdRules,notificationsRule';
+
+const checkAccount = (billingAccountId: string): string => {
+  if (!ACCOUNT_ID.test(billingAccountId)) {
+    throw new GcpCoreError('INVALID_REQUEST', 'not a billing account id');
+  }
+  return billingAccountId;
+};
+
+const checkName = (name: string | undefined): string => {
+  if (!name || !BUDGET_NAME.test(name)) {
+    throw new GcpCoreError(
+      'INVALID_REQUEST',
+      'not a budget resource name (billingAccounts/<id>/budgets/<id>)',
+    );
+  }
+  return name;
+};
+
+export function createGoogleBudgetsClient(options: {
+  http: GcpHttpClient;
+}): BudgetsClient {
+  const { http } = options;
+  return {
+    async get(name) {
+      try {
+        return await http.request<CloudBillingBudget>({
+          method: 'GET',
+          url: `${BASE}/${checkName(name)}`,
+          target: 'billingbudgets',
+          operation: 'budgets.get',
+          origin: 'JOB',
+        });
+      } catch (e) {
+        if (e instanceof GcpCoreError && e.code === 'NOT_FOUND') {
+          return undefined;
+        }
+        throw e;
+      }
+    },
+    async create(billingAccountId, budget) {
+      return http.request<CloudBillingBudget>({
+        method: 'POST',
+        url: `${BASE}/billingAccounts/${checkAccount(
+          billingAccountId,
+        )}/budgets`,
+        body: budget,
+        target: 'billingbudgets',
+        operation: 'budgets.create',
+        origin: 'JOB',
+      });
+    },
+    async patch(budget) {
+      return http.request<CloudBillingBudget>({
+        method: 'PATCH',
+        url: `${BASE}/${checkName(budget.name)}`,
+        query: { updateMask: UPDATE_MASK },
+        body: budget,
+        target: 'billingbudgets',
+        operation: 'budgets.patch',
+        origin: 'JOB',
+      });
+    },
+    async findByDisplayName(billingAccountId, displayName, scope) {
+      const url = `${BASE}/billingAccounts/${checkAccount(
+        billingAccountId,
+      )}/budgets`;
+      let pageToken: string | undefined;
+      for (let page = 0; page < LIST_MAX_PAGES; page++) {
+        const res = await http.request<{
+          budgets?: CloudBillingBudget[];
+          nextPageToken?: string;
+        }>({
+          method: 'GET',
+          url,
+          query: { scope, pageSize: LIST_PAGE_SIZE, pageToken },
+          target: 'billingbudgets',
+          operation: 'budgets.list',
+          origin: 'JOB',
+        });
+        const found = (res?.budgets ?? []).find(
+          b => b.displayName === displayName,
+        );
+        if (found) return found;
+        if (!res?.nextPageToken) return undefined;
+        pageToken = res.nextPageToken;
+      }
+      throw new GcpCoreError(
+        'UPSTREAM_UNAVAILABLE',
+        `more than ${LIST_MAX_PAGES * LIST_PAGE_SIZE} budgets track ${scope}`,
+      );
+    },
+  };
+}
+
+/** In-memory twin: etags change on every write; `touch` simulates an edit by someone else, `remove` a deletion. */
+export function createSimulatedBudgetsClient(): BudgetsClient & {
+  budgets: Map<string, CloudBillingBudget>;
+  touch(name: string): void;
+  remove(name: string): void;
+  calls: string[];
+} {
+  const budgets = new Map<string, CloudBillingBudget>();
+  const calls: string[] = [];
+  let seq = 0;
+  let etags = 0;
+  const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+  return {
+    budgets,
+    calls,
+    touch(name) {
+      const b = budgets.get(name);
+      if (b) b.etag = `sim-etag-${++etags}`;
+    },
+    remove(name) {
+      budgets.delete(name);
+    },
+    async get(name) {
+      calls.push(`get ${name}`);
+      const b = budgets.get(checkName(name));
+      return b ? copy(b) : undefined;
+    },
+    async create(billingAccountId, budget) {
+      calls.push(`create ${billingAccountId}`);
+      const name = `billingAccounts/${billingAccountId}/budgets/sim-${++seq}`;
+      const stored = { ...copy(budget), name, etag: `sim-etag-${++etags}` };
+      budgets.set(name, stored);
+      return copy(stored);
+    },
+    async findByDisplayName(billingAccountId, displayName, scope) {
+      calls.push(`list ${billingAccountId}`);
+      const prefix = `billingAccounts/${checkAccount(billingAccountId)}/`;
+      const found = [...budgets.values()].find(
+        b =>
+          b.name!.startsWith(prefix) &&
+          b.displayName === displayName &&
+          b.budgetFilter.projects.includes(scope),
+      );
+      return found ? copy(found) : undefined;
+    },
+    async patch(budget) {
+      const name = checkName(budget.name);
+      calls.push(`patch ${name}`);
+      const current = budgets.get(name);
+      if (!current) throw new GcpCoreError('NOT_FOUND', 'budget not found');
+      if (budget.etag && budget.etag !== current.etag) {
+        throw new GcpCoreError('CONFLICT', 'the budget changed (etag)');
+      }
+      const stored = { ...copy(budget), name, etag: `sim-etag-${++etags}` };
+      budgets.set(name, stored);
+      return copy(stored);
+    },
+  };
+}

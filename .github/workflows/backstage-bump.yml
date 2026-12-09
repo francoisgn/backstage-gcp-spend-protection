@@ -1,0 +1,119 @@
+name: Backstage bump
+
+# Backstage packages (@backstage/*, @backstage-community/*) are upgraded only together, by `yarn backstage-cli versions:bump`
+# (https://backstage.io/docs/getting-started/keeping-backstage-updated); Dependabot ignores them (ADR 0004,
+# .github/dependabot.yml). Monthly, after the main-line release, and on demand: bump, and when something changed open a
+# DRAFT PR from a `chore/` branch (backstage.json updated). A human or agent finishes it (changelog, changeset).
+# - nothing to bump: no branch, no PR;
+# - the bump or the install fails: the job fails, nothing is pushed;
+# - never pushes to the default branch: the only ref pushed is `chore/backstage-bump-<release>`, never forced.
+# Needs "Allow GitHub Actions to create and approve pull requests" (Settings, Actions, General); without it the PR step
+# fails visibly and the branch is left for a manual PR. A PR opened with GITHUB_TOKEN does not trigger CI: the draft
+# runs nothing anyway, and the move to "Ready" does (ci.yml).
+on:
+  schedule:
+    - cron: "37 7 18 * *"   # monthly, day 18, 07:37 UTC
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release line: main (monthly) or next (weekly)"
+        type: choice
+        options: [main, next]
+        default: main
+
+concurrency:
+  group: backstage-bump
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  bump:
+    name: versions:bump and draft PR
+    # Only from the default branch: a manual run from another branch would bump that branch and target it.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write        # push the chore/ branch
+      pull-requests: write   # open the draft PR
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ inputs.release || 'main' }}
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: yarn
+
+      - name: Node version (engines)
+        run: node scripts/check-node-version.cjs
+
+      - name: Install
+        run: yarn install --immutable
+
+      - name: Bump
+        id: bump
+        env:
+          # Yarn 4 defaults to immutable installs on CI (https://yarnpkg.com/configuration/yarnrc, enableImmutableInstalls);
+          # versions:bump runs a bare `yarn install` that must be allowed to rewrite yarn.lock. The next step re-checks it.
+          YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
+        run: |
+          before="$(jq -r .version backstage.json)"
+          yarn backstage-cli versions:bump --release "$RELEASE"
+          after="$(jq -r .version backstage.json)"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::versions:bump changed nothing (Backstage $before): no PR"
+          else
+            {
+              echo "changed=true"
+              echo "from=$before"
+              echo "to=$after"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install (lockfile coherent after the bump)
+        if: steps.bump.outputs.changed == 'true'
+        run: yarn install --immutable
+
+      - name: Draft PR
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          FROM: ${{ steps.bump.outputs.from }}
+          TO: ${{ steps.bump.outputs.to }}
+        run: |
+          # Release names come from backstage.json (digits, dots, -next.n): refuse anything else in a branch name.
+          [[ "$TO" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::unexpected version '$TO'"; exit 1; }
+          branch="chore/backstage-bump-$TO"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            # Own statement: a failed lookup fails the step (errexit) instead of reading as "a PR exists".
+            open_prs="$(gh pr list --head "$branch" --state open --json number --jq length)"
+            if [ "$open_prs" != 0 ]; then
+              echo "::notice::branch $branch already has an open PR: no second one"
+              exit 0
+            fi
+            echo "::error::branch $branch exists with no open PR (a closed bump?): delete it or open a PR from it, then run again"
+            exit 1
+          fi
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -A
+          git commit -m "chore: bump Backstage $FROM to $TO (versions:bump)"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --draft --base "$BASE_BRANCH" --head "$branch" \
+            --title "chore: bump Backstage $FROM to $TO" \
+            --body "Scheduled upgrade (ADR 0004, workflow backstage-bump.yml).
+
+          Problem: Backstage packages must move together with one release.
+          Change: \`yarn backstage-cli versions:bump --release $RELEASE\` ($FROM to $TO): \`backstage.json\`, package ranges and \`yarn.lock\`.
+          Tests: \`yarn install --immutable\` passed in the workflow; CI runs on the move to Ready.
+          To do: read the Backstage changelog for $TO, fix what breaks, add a changeset, then mark Ready.
+          Docs: none until finished (the finisher updates the README badge and ADR 0004 notes if the supported range changes)."

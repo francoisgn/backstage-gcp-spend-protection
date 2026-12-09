@@ -1,0 +1,34 @@
+/**
+ * One database transaction for a state change and its audit row (suite review, class 1): the policy, the exception
+ * request, the budget-sync queue and the `spend_audit_log` row commit together or not at all. An audit row is never
+ * written after the commit of the change it records, and a change is never kept without its audit row.
+ */
+import {
+  AuditLog,
+  createDatabaseAuditLog,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { Knex } from 'knex';
+import { AUDIT_TABLE } from './migrations';
+import { createOutboxStore, OutboxStore } from './OutboxStore';
+import { createSpendStore, SpendStore } from './SpendStore';
+
+export interface TransactionalWriteScope {
+  store: Pick<SpendStore, 'upsertPolicy' | 'createThresholdRequest'>;
+  outbox: Pick<OutboxStore, 'queueBudgetSync'>;
+  audit: Pick<AuditLog, 'append'>;
+}
+
+export type TransactionalWrites = <T>(
+  fn: (tx: TransactionalWriteScope) => Promise<T>,
+) => Promise<T>;
+
+export function createTransactionalWrites(knex: Knex): TransactionalWrites {
+  return fn =>
+    knex.transaction(trx =>
+      fn({
+        store: createSpendStore(trx),
+        outbox: createOutboxStore(trx),
+        audit: createDatabaseAuditLog({ knex: trx, table: AUDIT_TABLE }),
+      }),
+    );
+}

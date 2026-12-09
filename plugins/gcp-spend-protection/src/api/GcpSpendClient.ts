@@ -1,0 +1,97 @@
+import { createApiRef } from '@backstage/frontend-plugin-api';
+import { GCP_SPEND_PROTECTION_PLUGIN_ID } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import type {
+  MyRequest,
+  PolicyChange,
+  PolicyChangeResult,
+  ProjectSpend,
+  SpendSettings,
+} from './types';
+
+/** @public */
+export interface GcpSpendApi {
+  listProjects(): Promise<{ periodKey: string; projects: ProjectSpend[] }>;
+  getSettings(): Promise<SpendSettings>;
+  listMyRequests(): Promise<MyRequest[]>;
+  updatePolicy(
+    projectId: string,
+    change: PolicyChange,
+  ): Promise<PolicyChangeResult>;
+}
+
+/** @public */
+export const gcpSpendApiRef = createApiRef<GcpSpendApi>({
+  id: 'plugin.gcp-spend-protection.api',
+});
+
+/** An answer of the backend outside 2xx, with the suite error envelope when there is one. @public */
+export class GcpSpendApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'GcpSpendApiError';
+  }
+}
+
+/** @public */
+export class GcpSpendClient implements GcpSpendApi {
+  constructor(
+    private readonly deps: {
+      discoveryApi: { getBaseUrl(pluginId: string): Promise<string> };
+      fetchApi: { fetch: typeof fetch };
+    },
+  ) {}
+
+  private async call<T>(path: string, init?: RequestInit): Promise<T> {
+    const base = await this.deps.discoveryApi.getBaseUrl(
+      GCP_SPEND_PROTECTION_PLUGIN_ID,
+    );
+    const res = await this.deps.fetchApi.fetch(`${base}/v1${path}`, init);
+    if (!res.ok) {
+      let envelope:
+        | { error?: { code?: string; message?: string; details?: any } }
+        | undefined;
+      try {
+        envelope = await res.json();
+      } catch {
+        envelope = undefined;
+      }
+      throw new GcpSpendApiError(
+        res.status,
+        envelope?.error?.code ?? `HTTP_${res.status}`,
+        envelope?.error?.message ?? `request failed (${res.status})`,
+        envelope?.error?.details,
+      );
+    }
+    return (await res.json()) as T;
+  }
+
+  listProjects() {
+    return this.call<{ periodKey: string; projects: ProjectSpend[] }>(
+      '/projects',
+    );
+  }
+
+  getSettings() {
+    return this.call<SpendSettings>('/settings');
+  }
+
+  async listMyRequests() {
+    return (await this.call<{ requests: MyRequest[] }>('/requests')).requests;
+  }
+
+  updatePolicy(projectId: string, change: PolicyChange) {
+    return this.call<PolicyChangeResult>(
+      `/projects/${encodeURIComponent(projectId)}/policy`,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(change),
+      },
+    );
+  }
+}

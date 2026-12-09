@@ -1,0 +1,431 @@
+/**
+ * Reader of the `gcpSpendProtection` configuration section (spec §6.3, SUITE.md §3 "Zod on every payload"). Each
+ * section is validated on its own: an invalid one is reported by path (never by value) and switched off or dropped,
+ * and the rest of the plugin keeps working.
+ */
+import { z } from 'zod';
+import {
+  configBoolean,
+  configNumber,
+  isValidEmail,
+  normalizeEmail,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import type { GrowthConfig } from '../engine/growth';
+import type { PacingConfig } from '../engine/pacing';
+import type { EnvironmentPolicy } from '../engine/guardrails';
+import { GCP_SPEND_PROTECTION_CONFIG_ROOT } from '../constants';
+import { DEFAULT_GROWTH_CONFIG, DEFAULT_PACING_CONFIG } from './defaults';
+
+/** Built-in enforcement providers (ADR 0003). Billing unlinking is deliberately absent. @public */
+export const ENFORCEMENT_PROVIDER_IDS = [
+  'gcp-native-spend-cap',
+  'reversible-workload-stop',
+  'webhook',
+  'dry-run',
+] as const;
+/** @public */
+export type EnforcementProviderId = (typeof ENFORCEMENT_PROVIDER_IDS)[number];
+
+/** @public */
+export interface SpendProtectionConfig {
+  mode: 'shadow' | 'active';
+  mutationMode: 'api' | 'gitops';
+  currency?: string;
+  billingAccountId?: string;
+  pubsub: {
+    enabled: boolean;
+    expectedAudience?: string;
+    expectedServiceAccount?: string;
+    /** Pub/Sub topic the Cloud Billing budgets publish to: `projects/<project>/topics/<topic>`. */
+    topic?: string;
+    /**
+     * gitops: read a budget back from the Budgets API (`budgets.list`) before tying it to a project by its display
+     * name; false trusts every publisher on the topic. Default true.
+     */
+    verifyBudget: boolean;
+  };
+  /** The budget-sync job (Cloud Billing budgets in `api` mode, merge requests in `gitops` mode). */
+  budgetSync: { scheduleCron: string };
+  /** Where `gitops` mode writes one budget file per project, through gcp-core GitOps. */
+  gitops: { repository?: string; pathTemplate: string; baseBranch?: string };
+  /** Who hears about exception requests: FinOps e-mails (lowercased), and an optional ITSM ticket. */
+  notifications: { finopsRecipients: string[]; itsm: boolean };
+  billingExport: {
+    enabled: boolean;
+    bigqueryTable?: string;
+    location?: string;
+    scanScheduleCron: string;
+    maxBytesBilled: number;
+  };
+  environments: Record<string, EnvironmentPolicy>;
+  pacing: PacingConfig;
+  growthDetection: GrowthConfig & { enabled: boolean };
+  alerts: { quietHoursToResolve: number };
+  enforcement: {
+    defaultProvider: EnforcementProviderId;
+    webhook?: { url?: string };
+  };
+}
+
+/** @public */
+export interface ConfigIssue {
+  /** Full key path, e.g. `gcpSpendProtection.pacing.multiplier`. */
+  path: string;
+  message: string;
+  /** A malformed boolean or number, or an unknown enum value: the backend refuses to start. */
+  fatal?: boolean;
+}
+
+/** @public */
+export type ReadConfigResult =
+  | { configured: false }
+  | { configured: true; config: SpendProtectionConfig; issues: ConfigIssue[] };
+
+const ROOT = GCP_SPEND_PROTECTION_CONFIG_ROOT;
+/**
+ * Booleans and numbers go through gcp-core's strict helpers (`configBoolean`, `configNumber`): Backstage substitutes
+ * `${ENV_VAR}` as a string, so "true"/"false" and plain decimal strings are accepted, and any other value of a boolean
+ * or number key is a **fatal** issue (a switch must never fall back to its default because of a typo: it would fail
+ * open). A well-typed value out of range is an ordinary issue (default applies, warning logged).
+ */
+const bool = configBoolean;
+const nonNeg = (d: number) => configNumber(d, { min: 0 });
+const pos = (d: number) =>
+  configNumber(d).refine(v => v > 0, { message: 'must be positive' });
+const int = (min: number, d: number) => configNumber(d, { min, int: true });
+/** A required number: absent is reported (NaN is not a number for zod), like a malformed value. */
+const REQUIRED = Number.NaN;
+
+const pacingSchema = z.object({
+  enabled: bool(DEFAULT_PACING_CONFIG.enabled),
+  mode: z.enum(['proportional', 'weekly']).default(DEFAULT_PACING_CONFIG.mode),
+  multiplier: pos(DEFAULT_PACING_CONFIG.multiplier),
+  maxWeeklySharePct: configNumber(DEFAULT_PACING_CONFIG.maxWeeklySharePct, {
+    max: 100,
+  }).refine(v => v > 0, { message: 'must be positive' }),
+  minCostFloor: nonNeg(DEFAULT_PACING_CONFIG.minCostFloor),
+});
+
+const g = DEFAULT_GROWTH_CONFIG;
+const growthSchema = z.object({
+  baselineDays: int(1, g.baselineDays),
+  minBaselineDays: int(1, g.minBaselineDays),
+  minCost24h: nonNeg(g.minCost24h),
+  criticalMinCost24h: nonNeg(g.criticalMinCost24h),
+  criticalGrowthFactor: pos(g.criticalGrowthFactor),
+  warningGrowthFactor: pos(g.warningGrowthFactor),
+  infoGrowthFactor: pos(g.infoGrowthFactor),
+  minRobustZ: nonNeg(g.minRobustZ),
+  criticalDoublingHours: pos(g.criticalDoublingHours),
+  baselineFloor: pos(g.baselineFloor),
+});
+
+const environmentSchema = z
+  .object({
+    defaultThreshold: pos(1).optional(),
+    minSelfServiceThreshold: nonNeg(0),
+    maxSelfServiceThreshold: pos(REQUIRED),
+    allowHardCap: bool(false).optional(),
+    allowedCapModes: z
+      .enum(['soft_only', 'soft_or_hard', 'hard_admin_only'])
+      .optional(),
+    defaultHardCapMarginPct: int(0, 20),
+    maxHardCapMarginPct: int(0, 100),
+  })
+  .superRefine((e, ctx) => {
+    if (e.allowHardCap !== undefined && e.allowedCapModes !== undefined) {
+      const fromFlag = e.allowHardCap
+        ? ['soft_or_hard', 'hard_admin_only']
+        : ['soft_only'];
+      if (!fromFlag.includes(e.allowedCapModes)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['allowedCapModes'],
+          message: 'contradicts allowHardCap',
+        });
+      }
+    }
+    if (e.minSelfServiceThreshold > e.maxSelfServiceThreshold) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['minSelfServiceThreshold'],
+        message: 'is above maxSelfServiceThreshold',
+      });
+    }
+    if (e.defaultHardCapMarginPct > e.maxHardCapMarginPct) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['defaultHardCapMarginPct'],
+        message: 'is above maxHardCapMarginPct',
+      });
+    }
+  });
+
+const pubsubSchema = z
+  .object({
+    enabled: bool(false),
+    expectedAudience: z.string().min(1).optional(),
+    expectedServiceAccount: z.string().min(1).optional(),
+    // https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets#NotificationsRule
+    topic: z
+      .string()
+      .regex(
+        /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/topics\/[A-Za-z][A-Za-z0-9\-_.~+%]{2,254}$/,
+        'must be projects/<project>/topics/<topic>',
+      )
+      .optional(),
+    verifyBudget: bool(true),
+  })
+  .superRefine((p, ctx) => {
+    if (!p.enabled) return;
+    if (!p.expectedAudience)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedAudience'],
+        message: 'is required when pubsub is enabled',
+      });
+    if (!p.expectedServiceAccount)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedServiceAccount'],
+        message: 'is required when pubsub is enabled',
+      });
+  });
+
+// `<project>.<dataset>.<table>`: project ids (letters, digits, hyphens, optional `domain:` prefix), dataset and table
+// names (letters, digits, underscores). Validated because the name is placed in SQL (identifiers cannot be bound).
+const TABLE =
+  /^[a-z][a-z0-9-]{4,28}[a-z0-9](?::[a-z0-9-]+)?\.[A-Za-z0-9_]{1,1024}\.[A-Za-z0-9_]{1,1024}$/;
+const billingExportSchema = z
+  .object({
+    enabled: bool(false),
+    bigqueryTable: z
+      .string()
+      .regex(TABLE, 'must be <project>.<dataset>.<table>')
+      .optional(),
+    location: z.string().min(1).optional(),
+    scanScheduleCron: z.string().min(1).default('20 */2 * * *'),
+    maxBytesBilled: int(1, 1073741824),
+  })
+  .superRefine((b, ctx) => {
+    if (b.enabled && !b.bigqueryTable)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['bigqueryTable'],
+        message: 'is required when billingExport is enabled',
+      });
+  });
+
+const budgetSyncSchema = z.object({
+  scheduleCron: z.string().min(1).default('*/10 * * * *'),
+});
+
+const gitopsSchema = z.object({
+  repository: z.string().min(1).optional(),
+  pathTemplate: z
+    .string()
+    .min(1)
+    .refine(t => t.includes('{projectId}') && !t.startsWith('/'), {
+      message: 'must be a relative path containing {projectId}',
+    })
+    .default('gcp-spend-budgets/{projectId}.json'),
+  baseBranch: z.string().min(1).optional(),
+});
+
+const notificationsSchema = z.object({
+  finopsRecipients: z
+    .array(
+      z
+        .string()
+        .refine(isValidEmail, { message: 'must be an e-mail address' })
+        .transform(normalizeEmail),
+    )
+    .default([]),
+  itsm: bool(false),
+});
+
+const enforcementSchema = z.object({
+  defaultProvider: z
+    .enum(ENFORCEMENT_PROVIDER_IDS)
+    .default('gcp-native-spend-cap'),
+  webhook: z
+    .object({ url: z.string().url().startsWith('https://').optional() })
+    .optional(),
+});
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const STRICT_TYPE_MESSAGE: Record<string, string> = {
+  boolean: 'must be true or false',
+  number: 'must be a number',
+};
+
+const issueMessage = (i: z.core.$ZodIssue): string =>
+  i.code === 'custom' ? i.message : `invalid (${i.code})`;
+
+const valueAt = (input: unknown, path: readonly PropertyKey[]): unknown =>
+  path.reduce<unknown>(
+    (v, k) =>
+      typeof v === 'object' && v !== null
+        ? (v as Record<PropertyKey, unknown>)[k]
+        : undefined,
+    input,
+  );
+
+/** @public */
+export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
+  if (raw === undefined || raw === null) return { configured: false };
+  const issues: ConfigIssue[] = [];
+  const report = (prefix: string, error: z.ZodError, input: unknown) => {
+    for (const i of error.issues) {
+      const path = [prefix, ...i.path.map(String)].filter(Boolean).join('.');
+      // The message names the expectation, never the received value (no secret in logs).
+      // A present but malformed boolean or number is fatal; an absent required one is an ordinary issue.
+      const expected = String((i as { expected?: unknown }).expected);
+      const present = valueAt(input, i.path) !== undefined;
+      const badType =
+        i.code === 'invalid_type' && expected in STRICT_TYPE_MESSAGE && present;
+      // An unknown enum value (mode, cap modes, provider…) never falls back to a default: it could be the permissive one.
+      const badEnum = i.code === 'invalid_value' && present;
+      const fatal = badType || badEnum;
+      let message = issueMessage(i);
+      if (badType) message = STRICT_TYPE_MESSAGE[expected];
+      else if (badEnum) message = 'is not one of the allowed values';
+      issues.push({
+        path,
+        message,
+        ...(fatal ? { fatal: true } : {}),
+      });
+    }
+  };
+  if (!isObject(raw)) issues.push({ path: ROOT, message: 'must be an object' });
+  const section: Record<string, unknown> = isObject(raw) ? raw : {};
+
+  // Scalars parse `undefined` to their default; object sections parse a missing value as `{}`.
+  const OBJECT_SECTIONS = [
+    'pubsub',
+    'billingExport',
+    'pacing',
+    'growthDetection',
+    'alerts',
+    'enforcement',
+    'budgetSync',
+    'gitops',
+    'notifications',
+  ];
+  function parse<T>(key: string, schema: z.ZodType<T>, fallback: T): T {
+    const value =
+      section[key] ?? (OBJECT_SECTIONS.includes(key) ? {} : undefined);
+    const r = schema.safeParse(value);
+    if (r.success) return r.data;
+    report(`${ROOT}.${key}`, r.error, value);
+    return fallback;
+  }
+
+  const mode = parse(
+    'mode',
+    z.enum(['shadow', 'active']).default('shadow'),
+    'shadow',
+  );
+  const mutationMode = parse(
+    'mutationMode',
+    z.enum(['api', 'gitops']).default('api'),
+    'api',
+  );
+  const currency = parse(
+    'currency',
+    z
+      .string()
+      .regex(/^[A-Z]{3}$/)
+      .optional(),
+    undefined,
+  );
+  const billingAccountId = parse(
+    'billingAccountId',
+    z.string().min(1).optional(),
+    undefined,
+  );
+  const pubsub = parse('pubsub', pubsubSchema, {
+    enabled: false,
+    verifyBudget: true,
+  });
+  const billingExport = parse('billingExport', billingExportSchema, {
+    enabled: false,
+    scanScheduleCron: '20 */2 * * *',
+    maxBytesBilled: 1073741824,
+  });
+  const pacing = parse('pacing', pacingSchema, {
+    ...DEFAULT_PACING_CONFIG,
+    enabled: false,
+  });
+  const growth = parse<GrowthConfig & { enabled: boolean }>(
+    'growthDetection',
+    growthSchema.transform(v => ({ enabled: true, ...v })),
+    { enabled: false, ...DEFAULT_GROWTH_CONFIG },
+  );
+  const alerts = parse('alerts', z.object({ quietHoursToResolve: pos(48) }), {
+    quietHoursToResolve: 48,
+  });
+  const budgetSync = parse('budgetSync', budgetSyncSchema, {
+    scheduleCron: '*/10 * * * *',
+  });
+  const gitops = parse('gitops', gitopsSchema, {
+    pathTemplate: 'gcp-spend-budgets/{projectId}.json',
+  });
+  const notifications = parse('notifications', notificationsSchema, {
+    finopsRecipients: [],
+    itsm: false,
+  });
+  const enforcement = parse('enforcement', enforcementSchema, {
+    defaultProvider: 'dry-run' as const,
+  });
+
+  const environments: Record<string, EnvironmentPolicy> = {};
+  const rawEnvs = section.environments ?? {};
+  if (!isObject(rawEnvs)) {
+    issues.push({
+      path: `${ROOT}.environments`,
+      message: 'must be a map of environment name to policy',
+    });
+  } else {
+    for (const [name, value] of Object.entries(rawEnvs)) {
+      const r = environmentSchema.safeParse(value);
+      if (!r.success) {
+        report(`${ROOT}.environments.${name}`, r.error, value);
+        continue;
+      }
+      const e = r.data;
+      environments[name] = {
+        defaultThreshold: e.defaultThreshold ?? e.maxSelfServiceThreshold,
+        minSelfServiceThreshold: e.minSelfServiceThreshold,
+        maxSelfServiceThreshold: e.maxSelfServiceThreshold,
+        allowedCapModes:
+          e.allowedCapModes ?? (e.allowHardCap ? 'soft_or_hard' : 'soft_only'),
+        defaultHardCapMarginPct: e.defaultHardCapMarginPct,
+        maxHardCapMarginPct: e.maxHardCapMarginPct,
+      };
+    }
+  }
+
+  return {
+    configured: true,
+    issues,
+    config: {
+      mode,
+      mutationMode,
+      currency,
+      billingAccountId,
+      pubsub,
+      budgetSync,
+      gitops,
+      notifications,
+      billingExport,
+      environments,
+      pacing,
+      growthDetection: growth,
+      alerts,
+      enforcement,
+    },
+  };
+}

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/schemas/v1/budget-file.schema.json",
+  "title": "gcp-spend-protection budget file",
+  "description": "One Cloud Billing budget per project, written by gcp-spend-protection in mutationMode gitops (HOW_TO_INTEGRATE.md).",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+    },
+    "projectNumber": {
+      "type": "string",
+      "pattern": "^[0-9]{1,20}$"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "currencyCode": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "amount": {
+      "type": "object",
+      "properties": {
+        "units": {
+          "type": "string",
+          "pattern": "^[0-9]{1,18}$"
+        },
+        "nanos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999999999
+        }
+      },
+      "required": [
+        "units",
+        "nanos"
+      ],
+      "additionalProperties": false
+    },
+    "thresholdRules": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "thresholdPercent": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "spendBasis": {
+            "type": "string",
+            "enum": [
+              "CURRENT_SPEND",
+              "FORECASTED_SPEND"
+            ]
+          }
+        },
+        "required": [
+          "thresholdPercent",
+          "spendBasis"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "pubsubTopic": {
+      "type": "string",
+      "pattern": "^projects\\/[^/]+\\/topics\\/[^/]+$"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "displayName",
+    "currencyCode",
+    "amount",
+    "thresholdRules"
+  ],
+  "additionalProperties": false
+}

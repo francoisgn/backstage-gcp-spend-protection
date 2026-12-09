@@ -1,0 +1,43 @@
+{
+  "name": "@gcp-backstage/backstage-plugin-gcp-spend-protection-common",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Isomorphic contracts and pure engines of the gcp-spend-protection plugin (pacing, growth, alert state machine, guardrails, simulator)",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection",
+    "directory": "plugins/gcp-spend-protection-common"
+  },
+  "backstage": {
+    "role": "common-library",
+    "pluginId": "gcp-spend-protection",
+    "pluginPackages": [
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection",
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend",
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection-common",
+      "@gcp-backstage/backstage-plugin-gcp-spend-protection-node"
+    ]
+  },
+  "scripts": {
+    "build": "backstage-cli package build",
+    "lint": "backstage-cli package lint",
+    "test": "backstage-cli package test",
+    "clean": "backstage-cli package clean"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@backstage/plugin-permission-common": "^0.9.13",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=11f268df943379947565c88b15c3d6d88d757a22",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@backstage/cli": "^0.36.8",
+    "eslint": "^8.57.1"
+  }
+}

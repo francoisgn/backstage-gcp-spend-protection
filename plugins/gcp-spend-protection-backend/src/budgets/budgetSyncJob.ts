@@ -1,0 +1,407 @@
+/**
+ * `budget-sync` job (issues #15, #16): mirrors each saved threshold into one Cloud Billing budget (`mutationMode: api`)
+ * or proposes the project's budget file through gcp-core GitOps (`mutationMode: gitops`). It works from the
+ * `spend_budget_sync` queue: a save queues the project, the job handles what is due, and a result for an older save is
+ * never recorded over a newer one. Shadow mode (the plugin's or gcp-core's) writes nothing and audits `shadow_skip`.
+ *
+ * GitOps: gcp-core can open a change request but not update one. While the project's change request is open, a newer
+ * amount waits (state PENDING, the open request named) and is proposed once that request is merged or closed
+ * (docs/adr/0006-gitops-open-change-request.md). A change request of the latest save closed without merge ends in
+ * REFUSED (terminal, reported as a failure once; a new save proposes again). Each attempt opens its own branch, so an
+ * attempt whose change request could not be recorded is never stuck on "branch exists": the run reports it failed and
+ * the next attempt, after the retry delay (each attempt is claimed before it writes), opens a new request (the
+ * unrecorded one stays open and is named in the log).
+ */
+import { LoggerService } from '@backstage/backend-plugin-api';
+import {
+  GcpCoreError,
+  GitOpsChangeResult,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  AuditLog,
+  GcpGitOpsProvider,
+  isAuditAfterWriteError,
+  replaceFileMutation,
+  stableJson,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import {
+  billingAccountIdOf,
+  budgetIsOwnedBy,
+  BudgetTarget,
+  budgetNeedsUpdate,
+  budgetPath,
+  buildBudget,
+  buildBudgetFile,
+  SpendProtectionConfig,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import type {
+  BudgetSyncOutcome,
+  BudgetSyncState,
+  OutboxStore,
+} from '../store/OutboxStore';
+import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
+import { errorSummary } from '../util/errorSummary';
+import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
+import type { BudgetsClient } from './budgetsClient';
+
+export const BUDGET_SYNC_JOB = 'budget-sync';
+/** Projects handled per run; the rest wait for the next run. */
+export const BUDGET_SYNC_BATCH = 50;
+const ACTOR = `system:${BUDGET_SYNC_JOB}`;
+
+export interface BudgetSyncDeps {
+  store: Pick<
+    SpendStore,
+    'getPolicy' | 'setBudgetResource' | 'startJobRun' | 'finishJobRun'
+  >;
+  outbox: Pick<
+    OutboxStore,
+    'dueBudgetSyncs' | 'claimBudgetSync' | 'finishBudgetSync'
+  >;
+  budgets: BudgetsClient;
+  gitops: GcpGitOpsProvider;
+  audit: AuditLog;
+  config: SpendProtectionConfig;
+  /** `gcpCore.settings.shadowMode`. */
+  coreShadowMode: boolean;
+  /** Project number and billing account from gcp-core, when it knows them. */
+  lookupProject(
+    projectId: string,
+  ): Promise<{ projectNumber?: string; billingAccountId?: string } | undefined>;
+  logger: LoggerService;
+  now: () => Date;
+}
+
+type RunDeps = BudgetSyncDeps & { auditFailures: { n: number } };
+
+export type BudgetSyncSummary =
+  | {
+      status: 'succeeded' | 'failed';
+      synced: number;
+      shadow: number;
+      waiting: number;
+      failed: number;
+      failedProjects: string[];
+      /** Writes that succeeded but whose audit row could not be written (logged; never retried as a write). */
+      auditFailures: number;
+    }
+  | { status: 'failed'; error: string };
+
+export async function runBudgetSync(
+  deps: BudgetSyncDeps,
+): Promise<BudgetSyncSummary> {
+  const runId = await deps.store.startJobRun(BUDGET_SYNC_JOB, deps.now());
+  try {
+    const shadow = deps.config.mode !== 'active' || deps.coreShadowMode;
+    const due = await deps.outbox.dueBudgetSyncs(
+      deps.now(),
+      BUDGET_SYNC_BATCH,
+      { includeShadow: !shadow },
+    );
+    const counts = { synced: 0, shadow: 0, waiting: 0, failed: 0 };
+    const run: RunDeps = { ...deps, auditFailures: { n: 0 } };
+    const failedProjects: string[] = [];
+    for (const row of due) {
+      // Claimed before any write: if the result below cannot be recorded, the row still backs off.
+      let claimed: boolean;
+      try {
+        claimed = await deps.outbox.claimBudgetSync(row, deps.now());
+      } catch (e) {
+        counts.failed++;
+        failedProjects.push(row.projectId);
+        deps.logger.warn(
+          `${BUDGET_SYNC_JOB}: ${row.projectId} not attempted: ${errorSummary(
+            e,
+          )}`,
+        );
+        continue;
+      }
+      if (!claimed) continue; // saved again meanwhile: the newer save is handled next run
+      let outcome: BudgetSyncOutcome;
+      try {
+        outcome = await syncOne(run, row, shadow);
+      } catch (e) {
+        outcome = { status: 'FAILED', error: errorSummary(e) };
+      }
+      let recorded: boolean;
+      try {
+        recorded = await deps.outbox.finishBudgetSync(row, outcome, deps.now());
+      } catch (e) {
+        // The outcome is lost (the row stays as it was and is retried); the other projects of the run go on.
+        const opened =
+          outcome.status === 'AWAITING_MERGE'
+            ? ` (change request ${outcome.changeRequest.url} stays open, unrecorded)`
+            : '';
+        outcome = {
+          status: 'FAILED',
+          error: `result not recorded: ${errorSummary(e)}${opened}`,
+        };
+        recorded = true;
+      }
+      if (!recorded) continue; // saved again meanwhile: the newer save is handled next run
+      if (outcome.status === 'SYNCED') counts.synced++;
+      else if (outcome.status === 'SHADOW') counts.shadow++;
+      else if (outcome.status === 'FAILED' || outcome.status === 'REFUSED') {
+        counts.failed++;
+        failedProjects.push(row.projectId);
+        deps.logger.warn(
+          `${BUDGET_SYNC_JOB}: ${row.projectId} failed: ${outcome.error}`,
+        );
+      } else counts.waiting++;
+    }
+    const status: 'succeeded' | 'failed' =
+      counts.failed > 0 ? 'failed' : 'succeeded';
+    const summary = {
+      status,
+      ...counts,
+      failedProjects,
+      auditFailures: run.auditFailures.n,
+    };
+    await deps.store.finishJobRun(runId, status, deps.now(), summary);
+    return summary;
+  } catch (e) {
+    const error = errorSummary(e);
+    deps.logger.error(`${BUDGET_SYNC_JOB} failed: ${error}`);
+    await deps.store.finishJobRun(runId, 'failed', deps.now(), { error });
+    return { status: 'failed', error };
+  }
+}
+
+async function syncOne(
+  deps: RunDeps,
+  row: BudgetSyncState,
+  shadow: boolean,
+): Promise<BudgetSyncOutcome> {
+  const policy = await deps.store.getPolicy(row.projectId);
+  if (!policy) return { status: 'SYNCED' }; // nothing to mirror
+  const currency = policy.currency ?? deps.config.currency;
+  if (!currency) {
+    return {
+      status: 'FAILED',
+      error: 'CONFIG_INVALID: no currency (gcpSpendProtection.currency)',
+    };
+  }
+  const project = await deps.lookupProject(row.projectId);
+  const target: BudgetTarget = {
+    projectId: row.projectId,
+    projectNumber: project?.projectNumber,
+    amount: policy.monthlyThreshold,
+    currency,
+    topic: deps.config.pubsub.topic,
+  };
+  return deps.config.mutationMode === 'gitops'
+    ? syncGitOps(deps, row, policy, target, shadow)
+    : syncApi(deps, policy, target, project?.billingAccountId, shadow);
+}
+
+async function syncApi(
+  deps: RunDeps,
+  policy: ProjectPolicy,
+  target: BudgetTarget,
+  projectBillingAccount: string | undefined,
+  shadow: boolean,
+): Promise<BudgetSyncOutcome> {
+  const billingAccountId =
+    deps.config.billingAccountId ?? projectBillingAccount;
+  if (!billingAccountId) {
+    return {
+      status: 'FAILED',
+      error:
+        'CONFIG_INVALID: no billing account (gcpSpendProtection.billingAccountId, or gcp-core project data)',
+    };
+  }
+  const desired = buildBudget(target);
+  const details: Record<string, unknown> = {
+    amount: target.amount,
+    currency: target.currency,
+    budget: policy.budgetResourceName,
+  };
+  const result = await shadowWriteKeepingWrites({
+    onAuditFailure: () => {
+      deps.auditFailures.n++;
+    },
+    shadowMode: shadow,
+    logger: deps.logger,
+    action: 'budget.sync',
+    target: target.projectId,
+    actor: ACTOR,
+    audit: deps.audit,
+    details,
+    write: async () => {
+      const known = policy.budgetResourceName;
+      const owner = {
+        billingAccountId,
+        projectId: target.projectId,
+        projectNumber: target.projectNumber,
+      };
+      // Only a budget of the resolved billing account that tracks this project alone is ever written.
+      let current =
+        known &&
+        billingAccountIdOf(known) === billingAccountIdOf(billingAccountId)
+          ? await deps.budgets.get(known)
+          : undefined;
+      if (known && current && !budgetIsOwnedBy(current, owner)) {
+        details.notOwned = true; // never written; the project gets its own budget
+        current = undefined;
+      } else if (known && !current) {
+        details.recreated = true; // deleted outside the plugin, or on another billing account
+      }
+      if (!current) {
+        // A budget created by an earlier run whose name could not be recorded is adopted, never created twice.
+        const listed = await deps.budgets.findByDisplayName(
+          billingAccountId,
+          desired.displayName,
+          desired.budgetFilter.projects[0],
+        );
+        if (listed && budgetIsOwnedBy(listed, owner, { scopeListed: true })) {
+          current = listed;
+          details.adopted = true;
+        } else {
+          current = await deps.budgets.create(billingAccountId, desired);
+        }
+        details.budget = current.name;
+        const recorded = await deps.store.setBudgetResource(
+          target.projectId,
+          current.name!,
+          known ?? null,
+        );
+        if (!recorded) {
+          throw new GcpCoreError(
+            'CONFLICT',
+            `the recorded budget of ${target.projectId} changed during the sync`,
+          );
+        }
+        if (!details.adopted) return current.name;
+      }
+      const name = current.name ?? known!;
+      if (!budgetNeedsUpdate(desired, current)) return current.name;
+      try {
+        await deps.budgets.patch({
+          ...desired,
+          name,
+          etag: current.etag,
+        });
+      } catch (e) {
+        if (!(e instanceof GcpCoreError && e.code === 'CONFLICT')) throw e;
+        // Changed between our read and our write: read again, retry once.
+        const fresh = await deps.budgets.get(name);
+        if (!fresh) throw e;
+        try {
+          await deps.budgets.patch({
+            ...desired,
+            name,
+            etag: fresh.etag,
+          });
+        } catch (again) {
+          if (again instanceof GcpCoreError && again.code === 'CONFLICT') {
+            throw new GcpCoreError(
+              'CONFLICT',
+              `the budget of ${target.projectId} changed twice during the sync`,
+            );
+          }
+          throw again;
+        }
+      }
+      return name;
+    },
+  });
+  return { status: result.executed ? 'SYNCED' : 'SHADOW' };
+}
+
+async function syncGitOps(
+  deps: RunDeps,
+  row: BudgetSyncState,
+  policy: ProjectPolicy,
+  target: BudgetTarget,
+  shadow: boolean,
+): Promise<BudgetSyncOutcome> {
+  const { repository, pathTemplate, baseBranch } = deps.config.gitops;
+  if (!repository) {
+    return {
+      status: 'FAILED',
+      error:
+        'CONFIG_INVALID: gcpSpendProtection.gitops.repository is required in gitops mode',
+    };
+  }
+  try {
+    if (row.changeRequest) {
+      // Whether the request was opened for the latest save, from the save it records (the status may be FAILED
+      // after a provider error while polling); rows from before that record fall back to the status.
+      const ofLatestSave = row.changeRequestFor
+        ? row.changeRequestFor.getTime() === row.requestedAt.getTime()
+        : row.status === 'AWAITING_MERGE';
+      const state = await deps.gitops.getChangeRequestState(row.changeRequest);
+      if (state === 'open') {
+        if (ofLatestSave) {
+          return { status: 'AWAITING_MERGE', changeRequest: row.changeRequest };
+        }
+        return {
+          status: 'PENDING',
+          error: `waiting for the open change request ${row.changeRequest.url} to be merged or closed`,
+        };
+      }
+      if (state === 'merged' && ofLatestSave) {
+        return { status: 'SYNCED' };
+      }
+      if (state === 'closed' && ofLatestSave) {
+        return {
+          status: 'REFUSED',
+          error: `the change request ${row.changeRequest.url} was closed without merge; save the threshold again to propose it again`,
+        };
+      }
+      // The request of an older save was merged or closed: propose the newer save below.
+    }
+    const path = budgetPath(pathTemplate, target.projectId);
+    const content = stableJson(buildBudgetFile(target));
+    const result = await shadowWriteKeepingWrites({
+      onAuditFailure: () => {
+        deps.auditFailures.n++;
+      },
+      shadowMode: shadow,
+      logger: deps.logger,
+      action: 'budget.sync',
+      target: target.projectId,
+      actor: ACTOR,
+      audit: deps.audit,
+      details: { amount: target.amount, currency: target.currency, path },
+      write: async () => {
+        try {
+          return await deps.gitops.openChangeRequest({
+            repository,
+            baseBranch,
+            // One branch per attempt: gcp-core refuses an existing branch.
+            branch: `gcp-spend/${target.projectId}-${deps.now().getTime()}`,
+            title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
+            description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
+            mutations: [replaceFileMutation(path, content)],
+            actorEmail: policy.updatedBy,
+            // Checked by gcp-core, then written byte for byte in the title, commit message and description
+            // (`name-123456` included), except a part a forge reads as a reference: a `gh-`/`gl-` word, or a prefix
+            // of `gcpCore.referencePrefixes`, gets a zero-width space before its digits.
+            projectId: target.projectId,
+          });
+        } catch (e) {
+          // gcp-core audits the provider's write in its own log (`gcpcore.gitops.change_request.open`, overrides.audit)
+          // and throws AuditAfterWriteError when that row fails after the request was opened: the request exists,
+          // so it is kept (never opened twice) and the missing row is counted like this plugin's own.
+          if (!isAuditAfterWriteError(e)) throw e;
+          deps.logger.error(
+            `gcp-core audit row of the change request of ${target.projectId} not written after it was opened`,
+          );
+          deps.auditFailures.n++;
+          return e.result as GitOpsChangeResult;
+        }
+      },
+    });
+    if (!result.executed) return { status: 'SHADOW' };
+    const opened = result.result;
+    if (opened.status === 'opened' && opened.changeRequest) {
+      return { status: 'AWAITING_MERGE', changeRequest: opened.changeRequest };
+    }
+    if (opened.status === 'shadow_skip') return { status: 'SHADOW' };
+    return { status: 'SYNCED' }; // no_change: the file already holds this budget
+  } catch (e) {
+    // Provider down or refused: the project fails in this run and is retried with a growing delay (issue #16).
+    return { status: 'FAILED', error: errorSummary(e) };
+  }
+}

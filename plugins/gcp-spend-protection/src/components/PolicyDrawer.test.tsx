@@ -1,0 +1,218 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { TestApiProvider } from '@backstage/frontend-test-utils';
+import {
+  gcpSpendApiRef,
+  GcpSpendApiError,
+  GcpSpendApi,
+} from '../api/GcpSpendClient';
+import type { ProjectSpend, SpendSettings } from '../api/types';
+import { PolicyDrawer } from './PolicyDrawer';
+import { fakeApi, project, settings } from './testData';
+
+function renderDrawer(
+  api: GcpSpendApi,
+  p: ProjectSpend = project(),
+  onSaved = jest.fn(),
+  s: SpendSettings = settings,
+) {
+  render(
+    <TestApiProvider apis={[[gcpSpendApiRef, api]]}>
+      <PolicyDrawer
+        project={p}
+        settings={s}
+        onClose={jest.fn()}
+        onSaved={onSaved}
+      />
+    </TestApiProvider>,
+  );
+  return { onSaved };
+}
+
+async function setThreshold(v: string) {
+  const input = screen.getByLabelText(/monthly threshold/i);
+  await userEvent.clear(input);
+  await userEvent.type(input, v);
+}
+
+describe('PolicyDrawer', () => {
+  it('is a dialog named after the project, prefilled with the current policy', () => {
+    renderDrawer(fakeApi());
+    expect(screen.getByRole('dialog', { name: /Demo A/ })).toBeInTheDocument();
+    expect(screen.getByLabelText(/monthly threshold/i)).toHaveValue(200);
+    expect(screen.getByLabelText(/pacing alerts/i)).toBeChecked();
+    expect(
+      screen.getByText(/between €10\.00 and €500\.00/),
+    ).toBeInTheDocument();
+  });
+
+  it('applies a change within the guardrails and reports that the budget is being synced', async () => {
+    const api = fakeApi();
+    const { onSaved } = renderDrawer(api);
+    await setThreshold('300');
+    await userEvent.click(screen.getByLabelText(/pacing alerts/i));
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(api.updatePolicy).toHaveBeenCalledWith('demo-project-001', {
+      monthlyThreshold: 300,
+      capMode: 'SOFT',
+      pacingEnabled: false,
+    });
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /saved.*budget/i,
+    );
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it('asks for a justification above the self-service ceiling and sends an exception request', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => ({
+        outcome: 'exception_requested' as const,
+        requestId: 9,
+        ceiling: 500,
+      })),
+    });
+    renderDrawer(api);
+    expect(screen.queryByLabelText(/justification/i)).toBeNull();
+    await setThreshold('800');
+    expect(
+      screen.getByText(/above the self-service ceiling/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /request exception/i }),
+    ).toBeDisabled();
+    await userEvent.type(
+      screen.getByLabelText(/justification/i),
+      'product launch',
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: /request exception/i }),
+    );
+    expect(api.updatePolicy).toHaveBeenCalledWith(
+      'demo-project-001',
+      expect.objectContaining({
+        monthlyThreshold: 800,
+        justification: 'product launch',
+      }),
+    );
+    expect(await screen.findByRole('status')).toHaveTextContent(/FinOps/);
+  });
+
+  it('offers the hard cap only where the environment allows it', () => {
+    renderDrawer(fakeApi(), project({ environment: 'prod' }));
+    expect(screen.queryByRole('option', { name: /hard/i })).toBeNull();
+  });
+
+  it('shows the hard-cap impact with threshold x (1 + margin) and requires the confirmation', async () => {
+    const api = fakeApi();
+    renderDrawer(api);
+    await userEvent.selectOptions(screen.getByLabelText(/cap mode/i), 'HARD');
+    const margin = screen.getByLabelText(/margin/i);
+    expect(margin).toHaveValue(10);
+    await userEvent.clear(margin);
+    await userEvent.type(margin, '25');
+    expect(screen.getByRole('alert')).toHaveTextContent(/€250\.00/);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /project total is not capped/i,
+    );
+    const save = screen.getByRole('button', { name: /save/i });
+    expect(save).toBeDisabled();
+    await userEvent.click(screen.getByLabelText(/I understand/i));
+    await userEvent.click(save);
+    expect(api.updatePolicy).toHaveBeenCalledWith('demo-project-001', {
+      monthlyThreshold: 200,
+      capMode: 'HARD',
+      hardCapMarginPct: 25,
+      hardCapConfirmed: true,
+      pacingEnabled: true,
+    });
+  });
+
+  it('shows a guardrail refusal (422) next to the threshold', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(422, 'POLICY_REJECTED', 'refused', {
+          reason: 'below_minimum',
+        });
+      }),
+    });
+    renderDrawer(api);
+    await setThreshold('5');
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(await screen.findByText(/below the minimum/i)).toBeInTheDocument();
+  });
+
+  it('says when another exception request is already pending (409)', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(
+          409,
+          'REQUEST_PENDING',
+          'another exception request is pending',
+          { requestId: 1 },
+        );
+      }),
+    });
+    renderDrawer(api);
+    await setThreshold('800');
+    await userEvent.type(screen.getByLabelText(/justification/i), 'x');
+    await userEvent.click(
+      screen.getByRole('button', { name: /request exception/i }),
+    );
+    expect(
+      await screen.findByText(/another exception request is pending/i),
+    ).toBeInTheDocument();
+  });
+
+  it('refuses to edit a project whose environment has no policy', () => {
+    renderDrawer(fakeApi(), project({ environment: 'unknown' }));
+    expect(screen.getByText(/no policy/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  describe('FinOps (gcp.spend.admin.manage) decides as the backend does, not by the project access level', () => {
+    const adminOnly: SpendSettings = {
+      ...settings,
+      environments: {
+        dev: {
+          ...settings.environments.dev,
+          allowedCapModes: 'hard_admin_only',
+        },
+      },
+    };
+    const hardOption = () => screen.queryByRole('option', { name: /hard/i });
+
+    it('a FinOps admin saves above the ceiling directly: no exception request, no justification', async () => {
+      const api = fakeApi();
+      renderDrawer(api, project(), jest.fn(), { ...settings, canManage: true });
+      await setThreshold('800');
+      expect(screen.queryByLabelText(/justification/i)).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: /request exception/i }),
+      ).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: /save/i }));
+      expect(api.updatePolicy).toHaveBeenCalledWith('demo-project-001', {
+        monthlyThreshold: 800,
+        capMode: 'SOFT',
+        pacingEnabled: true,
+      });
+    });
+
+    it('hard_admin_only: offered to FinOps whatever its project access, never to a project admin without the permission', async () => {
+      renderDrawer(
+        fakeApi(),
+        project({ accessLevel: 'configure' }),
+        jest.fn(),
+        { ...adminOnly, canManage: true },
+      );
+      expect(hardOption()).not.toBeNull();
+    });
+
+    it('hard_admin_only: a gcp-core project admin without gcp.spend.admin.manage sees no hard cap', async () => {
+      renderDrawer(fakeApi(), project({ accessLevel: 'admin' }), jest.fn(), {
+        ...adminOnly,
+        canManage: false,
+      });
+      expect(hardOption()).toBeNull();
+    });
+  });
+});

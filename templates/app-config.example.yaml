@@ -1,0 +1,95 @@
+# gcp-spend-protection: every configuration key, annotated. Placeholders only: copy the keys you need into your own
+# app-config.yaml (GitOps, in your repository) and read every id from an environment variable.
+# Spec: docs/spec/gcp-spend-protection-spec.md §6.3; decisions: docs/adr/.
+gcpSpendProtection:
+  # shadow (default): nothing outside Backstage is changed; each write is logged and audited as shadow_skip.
+  # active: budgets and caps are applied. Switching is a super-admin decision (gcp.spend.superadmin.enforcement).
+  mode: shadow
+  # api: Cloud Billing Budgets API directly. gitops: a merge/pull request through gcp-core's GitOps provider.
+  mutationMode: api
+  # ISO 4217 currency of the billing account; amounts are never converted.
+  currency: EUR
+  # Cloud Billing account id, from the environment (never commit it).
+  billingAccountId: ${GCP_BILLING_ACCOUNT_ID}
+
+  pubsub:
+    enabled: true
+    # Audience set on the OIDC push subscription (ADR 0002).
+    expectedAudience: ${SPEND_PUSH_AUDIENCE}
+    # Service account e-mail set on the push subscription.
+    expectedServiceAccount: ${SPEND_PUSH_SA}
+    # Topic the budgets the plugin writes publish to (projects/<gcp-project-id>/topics/<topic>); optional.
+    topic: ${SPEND_BUDGET_TOPIC}
+    # mutationMode gitops: read a budget back from the Budgets API (billing.budgets.list on the billing account) before
+    # tying its notifications to a project. false trusts every publisher on the topic (docs/iam-permissions.md).
+    verifyBudget: true
+
+  # The budget-sync job mirrors each saved threshold into one Cloud Billing budget (api) or a budget file (gitops).
+  budgetSync:
+    scheduleCron: '*/10 * * * *'
+
+  # mutationMode: gitops only. The repository name is as your gcp-core GitOps provider names it.
+  gitops:
+    repository: my-org/gcp-budgets
+    pathTemplate: 'gcp-spend-budgets/{projectId}.json' # must contain {projectId}
+    # baseBranch: main # default: the repository's default branch
+
+  # Exception requests above the self-service ceiling are sent to FinOps (gcp-core notifications), once each. While
+  # gcp-core only logs or is in shadow mode, or with no recipient and no ITSM, a request stays pending (not lost).
+  notifications:
+    finopsRecipients:
+      - finops@example.com
+    itsm: false # true: also record an ITSM event (gcp-core ITSM) per request
+
+  billingExport:
+    enabled: true
+    # Standard usage cost export table: <project>.<dataset>.<table>.
+    bigqueryTable: ${SPEND_BILLING_EXPORT_TABLE}
+    location: EU
+    scanScheduleCron: '20 */2 * * *'
+    # Safety cap per query, bytes (1 GiB).
+    maxBytesBilled: '1073741824'
+
+  # One entry per environment name your gcp-core resolver returns (the names are yours: env-a, env-b...).
+  environments:
+    env-a:
+      defaultThreshold: 50
+      minSelfServiceThreshold: 0
+      maxSelfServiceThreshold: 500
+      # soft_only | soft_or_hard | hard_admin_only (allowHardCap: true|false is accepted as a shorthand).
+      allowedCapModes: soft_or_hard
+      defaultHardCapMarginPct: 20
+      maxHardCapMarginPct: 100
+    env-b:
+      defaultThreshold: 1000
+      maxSelfServiceThreshold: 5000
+      allowedCapModes: soft_only
+
+  pacing:
+    enabled: true
+    mode: proportional # proportional | weekly
+    multiplier: 1.25 # alert if spendRatio > elapsedMonthRatio * multiplier
+    maxWeeklySharePct: 25 # used when mode = weekly
+    minCostFloor: 50 # no pacing alert below this month-to-date net cost
+
+  growthDetection:
+    baselineDays: 28
+    minBaselineDays: 7
+    minCost24h: 50
+    criticalMinCost24h: 150
+    criticalGrowthFactor: 10
+    warningGrowthFactor: 3
+    infoGrowthFactor: 2
+    minRobustZ: 3.5
+    criticalDoublingHours: 6
+    baselineFloor: 1 # currency units; floors the median in the growth factor (ADR 0005)
+
+  alerts:
+    quietHoursToResolve: 48
+
+  enforcement:
+    # gcp-native-spend-cap | reversible-workload-stop | webhook | dry-run (ADR 0003). Billing unlinking: never.
+    defaultProvider: gcp-native-spend-cap
+    webhook:
+      url: https://soar.example.com/hooks/spend-cap
+      bearerToken: ${SPEND_WEBHOOK_TOKEN}

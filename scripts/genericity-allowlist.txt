@@ -1,0 +1,50 @@
+# Genericity guard allow-list (scripts/genericity-check.py, docs/DECISIONS.md › repo.genericity).
+# One exception per line: `rule-id  path-glob  exact-text  # reason`. The glob uses fnmatch (`*` also matches `/`);
+# exact-text is the matched text as the check prints it (the host for url-host). Every entry needs a reason, and an
+# entry that matches nothing fails the check (no stale exception). Reviewed like code: a new entry is a decision.
+#
+# Official documentation hosts, cited as sources (AGENTS.md: "cite the official documentation").
+url-host  *  docs.cloud.google.com  # Google Cloud official documentation
+url-host  *  registry.terraform.io  # Terraform Registry official provider documentation (google_billing_budget)
+url-host  *  backstage.io  # Backstage official documentation
+url-host  *  docs.github.com  # GitHub official documentation
+url-host  *  yarnpkg.com  # Yarn official documentation
+# GitHub: one entry per owner (the text is github.com/<owner>), so no adopter organisation slips in.
+url-host  *  github.com/francoisgn  # the Belayline harness (harness workflows, skills, links) and the former name in the fork-detection sentence
+url-host  *  github.com/gcp-backstage-plugins  # the organization of the suite: this repository and its sibling plugins (transferred 2026-12-06)
+url-host  scripts/genericity-check.py  github.com/google-github-actions  # source of the project_id input format
+url-host  README.md  img.shields.io  # README technology badges (harness README standard)
+url-host  README.md  buymeacoffee.com  # suite README badge (SUITE.md §9)
+url-host  LICENSE  www.apache.org  # Apache License 2.0, verbatim text
+url-host  CODE_OF_CONDUCT.md  www.contributor-covenant.org  # Contributor Covenant, the code of conduct's source
+url-host  .coderabbit.yaml  docs.coderabbit.ai  # CodeRabbit configuration reference cited by its configuration file
+email  .github/workflows/backstage-bump.yml  41898282+github-actions[bot]@users.noreply.github.com  # the GitHub Actions bot's noreply commit identity (docs.github.com email reference)
+email  .github/workflows/harness-sync.yml  41898282+github-actions[bot]@users.noreply.github.com  # same bot identity, in the vendored harness sync workflow
+# Fixed public identifiers that are product facts, not adopter values.
+url-host  docs/adr/0002-*  accounts.google.com  # issuer of Google-signed OIDC tokens, documented for Pub/Sub push authentication
+url-host  plugins/gcp-spend-protection-backend/src/pubsub/oidcVerifier*  accounts.google.com  # issuer check of Google-signed OIDC tokens (Pub/Sub push authentication docs), and its test
+# Synthetic project ids of the test fixtures (the `demo-*` style of gcp-core's simulated projects): not adopter values.
+gcp-project-id  plugins/*.test.ts  demo-project-001  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-002  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-normal  # synthetic simulator scenario project id
+gcp-project-id  plugins/*.test.ts  demo-pacing  # synthetic simulator scenario project id
+gcp-project-id  plugins/*.test.ts  demo-explosion  # synthetic simulator scenario project id
+gcp-project-id  plugins/*.test.ts  p-cost  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-003  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-404  # synthetic id of a project that does not exist (404 test)
+gcp-project-id  plugins/*.test.ts  demo-project-004  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-005  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.ts  demo-project-006  # synthetic test fixture project id
+gcp-project-id  plugins/*/plugin.test.ts  demo-search-dev  # project of gcp-core's simulated inventory (the wiring test needs its billing account)
+gcp-project-id  plugins/*.test.ts  demo-race-001  # synthetic project id of a concurrency test
+gcp-project-id  plugins/*.test.ts  demo-race-002  # synthetic project id of a concurrency test
+gcp-project-id  plugins/*.test.ts  demo-push-001  # synthetic project id of a Pub/Sub transaction test
+gcp-project-id  plugins/*.test.ts  demo-push-002  # synthetic project id of a Pub/Sub transaction test
+url-host  schemas/*.schema.json  json-schema.org  # `$schema` of the generated schemas: the draft 2020-12 meta-schema identifier
+url-host  plugins/gcp-spend-protection-common/src/engine/budget.test.ts  json-schema.org  # the test pins the `$schema` draft 2020-12 identifier
+url-host  plugins/gcp-spend-protection-backend/src/budgets/budgetsClient*  billingbudgets.googleapis.com  # the Cloud Billing Budget API endpoint (official REST reference cited in budgetsClient.ts), and its test
+# The same synthetic fixture ids in the frontend's RTL tests and their shared fixture module.
+gcp-project-id  plugins/*.test.tsx  demo-project-001  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.tsx  demo-project-002  # synthetic test fixture project id
+gcp-project-id  plugins/*.test.tsx  demo-project-003  # synthetic test fixture project id
+gcp-project-id  plugins/*/components/testData.ts  demo-project-001  # synthetic test fixture project id

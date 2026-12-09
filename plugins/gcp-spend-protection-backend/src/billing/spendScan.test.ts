@@ -1,0 +1,351 @@
+import { mockServices } from '@backstage/backend-test-utils';
+import { createSimulatedBigQueryReader } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import {
+  readSpendProtectionConfig,
+  SpendProtectionConfig,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { Knex } from 'knex';
+import { applyMigrations } from '../store/migrations';
+import { createSpendStore, SpendStore } from '../store/SpendStore';
+import {
+  createTestDatabase,
+  describeWithPostgres,
+} from '../store/testDatabase';
+import { runSpendScan } from './spendScan';
+import { simulatedBillingExportHandlers } from './simulatedExport';
+import { MAX_RESULT_ROWS } from './queries';
+
+const now = new Date('2026-11-20T10:30:00Z');
+const config = (() => {
+  const r = readSpendProtectionConfig({
+    billingExport: {
+      enabled: true,
+      bigqueryTable: 'billing-project.billing_ds.export_v1',
+    },
+  });
+  if (!r.configured) throw new Error();
+  return r.config as SpendProtectionConfig;
+})();
+
+const projects = [
+  {
+    projectId: 'demo-normal',
+    scenario: 'normal' as const,
+    monthlyThreshold: 3000,
+  },
+  {
+    projectId: 'demo-pacing',
+    scenario: 'pacing-violation' as const,
+    monthlyThreshold: 3000,
+  },
+  {
+    projectId: 'demo-explosion',
+    scenario: 'explosion' as const,
+    monthlyThreshold: 3000,
+  },
+];
+
+describeWithPostgres(
+  'runSpendScan on PostgreSQL 16 with the simulated billing export',
+  () => {
+    let knex: Knex;
+    let drop: () => Promise<void>;
+    let store: SpendStore;
+
+    beforeAll(async () => {
+      ({ knex, drop } = await createTestDatabase());
+      await applyMigrations(knex);
+      store = createSpendStore(knex);
+      for (const p of projects) {
+        await store.upsertPolicy({
+          projectId: p.projectId,
+          environment: 'env-a',
+          monthlyThreshold: p.monthlyThreshold,
+          currency: 'EUR',
+          capMode: 'SOFT',
+          hardCapMarginPct: null,
+          enforcementProvider: null,
+          pacingEnabled: true,
+          pacingConfig: null,
+          budgetResourceName: null,
+          updatedBy: 'owner@example.com',
+          updatedAt: now,
+        });
+      }
+    });
+    afterAll(async () => drop?.());
+
+    const bigQuery = createSimulatedBigQueryReader(
+      simulatedBillingExportHandlers({ projects, now, seed: 'test' }),
+    );
+    const run = (at = now) =>
+      runSpendScan({
+        store,
+        bigQuery,
+        config,
+        logger: mockServices.logger.mock(),
+        now: () => at,
+      });
+
+    it('caches slices, raises a PACING alert and a CRITICAL GROWTH alert, and nothing for the normal project', async () => {
+      const summary = await run();
+      expect(summary).toMatchObject({ status: 'succeeded', projects: 3 });
+      const alerts = await store.listAlerts({ status: ['OPEN'] });
+      const by = (id: string) =>
+        alerts
+          .filter(a => a.projectId === id)
+          .map(a => `${a.signalType}:${a.severity}`);
+      expect(by('demo-normal')).toEqual([]);
+      const top = await store.topServices(['demo-normal']);
+      expect(top['demo-normal'].map(t => t.serviceId)).toEqual([
+        'SIM-SERVICE-A',
+        'SIM-SERVICE-B',
+        'SIM-SERVICE-C',
+      ]);
+      // 1.6x the even share on day 20 of 30: over the budget already, so CRITICAL (ADR 0005 indicator)
+      expect(by('demo-pacing')).toContain('PACING:CRITICAL');
+      expect(by('demo-pacing').some(s => s.startsWith('GROWTH:CRITICAL'))).toBe(
+        false,
+      );
+      expect(by('demo-explosion')).toContain('GROWTH:CRITICAL');
+      expect(
+        (await store.dailyCosts('demo-normal', '2026-10-01', '2026-11-30'))
+          .length,
+      ).toBeGreaterThanOrEqual(29);
+      expect(await store.getState('billingExport.freshness')).toMatchObject({
+        exportTime: expect.any(String),
+      });
+    });
+
+    it('counts a second run as occurrences, never a second alert', async () => {
+      await run(new Date(now.getTime() + 2 * 3_600_000));
+      const growth = await store.listAlerts({
+        projectIds: ['demo-explosion'],
+        signalTypes: ['GROWTH'],
+      });
+      expect(growth).toHaveLength(1);
+      expect(growth[0].occurrences).toBe(2);
+    });
+
+    it('records a failed run and keeps previous slices and alerts when BigQuery fails', async () => {
+      const before = await store.listAlerts({ status: ['OPEN'] });
+      const failing = {
+        query: jest.fn(async () => {
+          throw new Error('quota exceeded');
+        }),
+      };
+      const summary = await runSpendScan({
+        store,
+        bigQuery: failing,
+        config,
+        logger: mockServices.logger.mock(),
+        now: () => now,
+      });
+      expect(summary.status).toBe('failed');
+      expect(await store.listAlerts({ status: ['OPEN'] })).toHaveLength(
+        before.length,
+      );
+      const [last] = await knex('spend_job_runs')
+        .orderBy('id', 'desc')
+        .limit(1);
+      expect(last.status).toBe('failed');
+    });
+
+    it('is skipped when the billing export is disabled', async () => {
+      const summary = await runSpendScan({
+        store,
+        bigQuery,
+        config: {
+          ...config,
+          billingExport: { ...config.billingExport, enabled: false },
+        },
+        logger: mockServices.logger.mock(),
+        now: () => now,
+      });
+      expect(summary.status).toBe('skipped');
+    });
+  },
+);
+
+const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const today = Math.floor(now.getTime() / DAY) * DAY;
+const dateKey = (t: number) => new Date(t).toISOString().slice(0, 10);
+
+describeWithPostgres('runSpendScan: guards of the engines', () => {
+  let knex: Knex;
+  let drop: () => Promise<void>;
+  let store: SpendStore;
+
+  beforeEach(async () => {
+    ({ knex, drop } = await createTestDatabase());
+    await applyMigrations(knex);
+    store = createSpendStore(knex);
+  });
+  afterEach(async () => drop?.());
+
+  const policyFor = (projectId: string, pacingEnabled: boolean) =>
+    store.upsertPolicy({
+      projectId,
+      environment: 'env-a',
+      monthlyThreshold: 3000,
+      currency: 'EUR',
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+      enforcementProvider: null,
+      pacingEnabled,
+      pacingConfig: null,
+      budgetResourceName: null,
+      updatedBy: 'owner@example.com',
+      updatedAt: now,
+    });
+
+  const reader = (
+    daily: Array<{ project_id: string; usage_date: string; net_cost: number }>,
+    hourly: Array<{
+      project_id: string;
+      hour_start: string;
+      net_cost: number;
+    }> = [],
+    services: Array<Record<string, unknown>> = [],
+  ) =>
+    createSimulatedBigQueryReader([
+      { match: /MAX\(export_time\)/, rows: () => [] },
+      { match: /service_rank/, rows: () => services },
+      { match: /DATE\(usage_start_time\)/, rows: () => daily },
+      { match: /TIMESTAMP_TRUNC/, rows: () => hourly },
+    ]);
+
+  const scan = (bigQuery: ReturnType<typeof reader>, cfg = config) =>
+    runSpendScan({
+      store,
+      bigQuery,
+      config: cfg,
+      logger: mockServices.logger.mock(),
+      now: () => now,
+    });
+
+  it('builds the growth baseline from complete days only: the partial day is left out, no day is added', async () => {
+    const daily = Array.from({ length: 10 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      usage_date: dateKey(today - (10 - i) * DAY),
+      net_cost: 100,
+    }));
+    daily.push({
+      project_id: 'demo-explosion',
+      usage_date: dateKey(today),
+      net_cost: 5000,
+    });
+    const hourly = Array.from({ length: 24 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      hour_start: new Date(
+        Math.floor(now.getTime() / HOUR) * HOUR - (24 - i) * HOUR,
+      ).toISOString(),
+      net_cost: 100,
+    }));
+    expect((await scan(reader(daily, hourly))).status).toBe('succeeded');
+    const [growth] = await store.listAlerts({
+      projectIds: ['demo-explosion'],
+      signalTypes: ['GROWTH'],
+    });
+    expect(growth.details).toMatchObject({
+      historyDays: 10,
+      baselineMedian: 100,
+    });
+  });
+
+  it('raises PACING only when both the project policy and the configuration enable it', async () => {
+    const monthDays = Array.from({ length: 19 }, (_, i) => ({
+      project_id: 'demo-pacing',
+      usage_date: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      net_cost: 150,
+    }));
+    const pacing = async () =>
+      (
+        await store.listAlerts({
+          projectIds: ['demo-pacing'],
+          signalTypes: ['PACING'],
+        })
+      ).length;
+
+    await policyFor('demo-pacing', false);
+    await scan(reader(monthDays));
+    expect(await pacing()).toBe(0);
+
+    await policyFor('demo-pacing', true);
+    await scan(reader(monthDays), {
+      ...config,
+      pacing: { ...config.pacing, enabled: false },
+    });
+    expect(await pacing()).toBe(0);
+
+    await scan(reader(monthDays));
+    expect(await pacing()).toBe(1);
+  });
+
+  it('fails the run instead of truncating when a query reaches the row limit', async () => {
+    const big = Array.from({ length: MAX_RESULT_ROWS + 1 }, () => ({
+      project_id: 'demo-normal',
+      usage_date: dateKey(today - DAY),
+      net_cost: 1,
+    }));
+    const summary = await scan(reader(big));
+    expect(summary).toMatchObject({ status: 'failed' });
+    expect((summary as { error: string }).error).toContain('row limit');
+    expect(
+      await store.dailyCosts('demo-normal', '2026-01-01', '2026-12-31'),
+    ).toEqual([]);
+  });
+
+  it('fails the run when the reader refuses a result above maxRows', async () => {
+    const summary = await scan({
+      query: async () => {
+        throw new Error('The query returned more than maxRows');
+      },
+    } as any);
+    expect(summary.status).toBe('failed');
+  });
+
+  it('never copies raw provider error text into the run summary', async () => {
+    const summary = await scan({
+      query: async () => {
+        throw new Error('denied for someone@example.com, token ya29.secret');
+      },
+    } as any);
+    expect(summary).toEqual({
+      status: 'failed',
+      error: 'INTERNAL: Internal error',
+    });
+    const runs = await knex('spend_job_runs').orderBy('id', 'desc').first();
+    expect(JSON.stringify(runs)).not.toContain('example.com');
+  });
+
+  it('caches the top 3 services of each project, read back as the latest scan', async () => {
+    await scan(
+      reader(
+        [],
+        [],
+        [
+          {
+            project_id: 'demo-normal',
+            service_id: 'A1',
+            service_description: 'Compute Engine',
+            net_cost: 30,
+          },
+          {
+            project_id: 'demo-normal',
+            service_id: 'B2',
+            service_description: 'BigQuery',
+            net_cost: 70,
+          },
+        ],
+      ),
+    );
+    expect(await store.topServices(['demo-normal', 'demo-pacing'])).toEqual({
+      'demo-normal': [
+        { serviceId: 'B2', description: 'BigQuery', netCost: 70 },
+        { serviceId: 'A1', description: 'Compute Engine', netCost: 30 },
+      ],
+    });
+  });
+});

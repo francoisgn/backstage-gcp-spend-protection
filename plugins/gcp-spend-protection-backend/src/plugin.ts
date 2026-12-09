@@ -1,0 +1,306 @@
+import {
+  coreServices,
+  createBackendPlugin,
+} from '@backstage/backend-plugin-api';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
+import { catalogServiceRef } from '@backstage/plugin-catalog-node';
+import {
+  createDatabaseAuditLog,
+  createUserIdentityResolver,
+  gcpCoreServiceRef,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import {
+  DEFAULT_PACING_CONFIG,
+  GCP_SPEND_PROTECTION_CONFIG_ROOT,
+  GCP_SPEND_PROTECTION_PLUGIN_ID,
+  gcpSpendPermissions,
+  readSpendProtectionConfig,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import Router from 'express-promise-router';
+import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
+import { ALERT_RESOLVE_JOB, runAlertResolution } from './alerts/resolveJob';
+import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
+import { createLockedTask } from './jobs/lockedTask';
+import { createOidcVerifier } from './pubsub/oidcVerifier';
+import { createPushRouter } from './pubsub/pushRouter';
+import { applyMigrations, AUDIT_TABLE } from './store/migrations';
+import { createOutboxStore } from './store/OutboxStore';
+import {
+  createGoogleBudgetsClient,
+  createSimulatedBudgetsClient,
+} from './budgets/budgetsClient';
+import { BUDGET_SYNC_JOB, runBudgetSync } from './budgets/budgetSyncJob';
+import { assertBudgetWritersAreReal } from './budgets/writerGuard';
+import {
+  runRequestNotifications,
+  SPEND_NOTIFY_JOB,
+} from './requests/notifyJob';
+import { createSpendStore } from './store/SpendStore';
+import { createTransactionalWrites } from './store/transactionalWrites';
+
+/**
+ * Backend plugin of gcp-spend-protection (New Backend System). Routes are mounted under
+ * `/api/gcp-spend-protection` and versioned `/v1` (SUITE.md §5).
+ *
+ * @public
+ */
+export const gcpSpendProtectionPlugin = createBackendPlugin({
+  pluginId: GCP_SPEND_PROTECTION_PLUGIN_ID,
+  register(env) {
+    env.registerInit({
+      deps: {
+        httpRouter: coreServices.httpRouter,
+        httpAuth: coreServices.httpAuth,
+        auth: coreServices.auth,
+        userInfo: coreServices.userInfo,
+        permissions: coreServices.permissions,
+        permissionsRegistry: coreServices.permissionsRegistry,
+        database: coreServices.database,
+        scheduler: coreServices.scheduler,
+        config: coreServices.rootConfig,
+        logger: coreServices.logger,
+        catalog: catalogServiceRef,
+        gcpCore: gcpCoreServiceRef,
+      },
+      async init(deps) {
+        const { httpRouter, httpAuth, permissions, logger } = deps;
+        const knex = await deps.database.getClient();
+        await applyMigrations(knex);
+        const store = createSpendStore(knex);
+
+        const read = readSpendProtectionConfig(
+          deps.config.getOptional(GCP_SPEND_PROTECTION_CONFIG_ROOT),
+        );
+        if (read.configured) {
+          const fatal = read.issues.filter(i => i.fatal);
+          if (fatal.length > 0) {
+            // A malformed switch must not fall back to a default (fail open): refuse to start, name the keys only.
+            throw new Error(
+              `Invalid configuration, the plugin does not start: ${fatal
+                .map(i => `${i.path} ${i.message}`)
+                .join('; ')}`,
+            );
+          }
+          for (const issue of read.issues) {
+            logger.warn(
+              `Invalid ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.${issue.path}: ${issue.message}; the default applies`,
+            );
+          }
+        } else {
+          logger.info(
+            `No ${GCP_SPEND_PROTECTION_CONFIG_ROOT} configuration: read-only defaults, no job, no Pub/Sub endpoint`,
+          );
+        }
+        const config = read.configured ? read.config : undefined;
+        if (config) assertBudgetWritersAreReal(config, deps.gcpCore.settings);
+        const outbox = createOutboxStore(knex);
+        const audit = createDatabaseAuditLog({ knex, table: AUDIT_TABLE });
+
+        deps.permissionsRegistry.addPermissions(gcpSpendPermissions);
+
+        const identity = createUserIdentityResolver({
+          userInfo: deps.userInfo,
+          catalog: deps.catalog,
+          auth: deps.auth,
+        });
+        const access: RequestAccess = {
+          async identify(req) {
+            const credentials = await httpAuth.credentials(req, {
+              allow: ['user'],
+            });
+            const who = await identity.resolve(credentials);
+            return { email: who.email, groups: who.userGroups };
+          },
+          async isAllowed(req, permission) {
+            const credentials = await httpAuth.credentials(req, {
+              allow: ['user'],
+            });
+            const [decision] = await permissions.authorize([{ permission }], {
+              credentials,
+            });
+            return decision.result === AuthorizeResult.ALLOW;
+          },
+        };
+
+        // Project number and billing account from gcp-core's inventory; undefined when unknown or unavailable.
+        const lookupProject = async (projectId: string) => {
+          try {
+            return (await deps.gcpCore.inventory.listProjects()).find(
+              p => p.projectId === projectId,
+            );
+          } catch {
+            logger.warn(
+              `gcp-core inventory unavailable; ${projectId} has no project number or billing account from it`,
+            );
+            return undefined;
+          }
+        };
+
+        const router = Router();
+        router.get('/v1/health', (_req, res) => {
+          res.json({ status: 'ok' });
+        });
+        router.use(
+          createProjectsRouter({
+            logger,
+            now: () => new Date(),
+            currency: config?.currency,
+            pacing: config?.pacing ?? DEFAULT_PACING_CONFIG,
+            access,
+            projects: deps.gcpCore.projects,
+            store,
+            outbox,
+            settings: {
+              shadowMode:
+                config?.mode !== 'active' || deps.gcpCore.settings.shadowMode,
+              mutationMode: config?.mutationMode ?? 'api',
+              enforcementProvider:
+                config?.enforcement.defaultProvider ?? 'dry-run',
+            },
+            environments: config?.environments ?? {},
+            writes: createTransactionalWrites(knex),
+          }),
+        );
+
+        // One Budgets API client for the budget-sync job and the push endpoint's gitops read-back.
+        const budgets =
+          deps.gcpCore.settings.clientsMode === 'google'
+            ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
+            : createSimulatedBudgetsClient();
+
+        const pubsub = config?.pubsub;
+        if (pubsub?.enabled) {
+          if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {
+            router.use(
+              createPushRouter({
+                logger,
+                now: () => new Date(),
+                store,
+                mutationMode: config?.mutationMode ?? 'api',
+                billingAccountId: config?.billingAccountId,
+                budgets: pubsub.verifyBudget === false ? undefined : budgets,
+                lookupProject,
+                verify: createOidcVerifier({
+                  audience: pubsub.expectedAudience,
+                  serviceAccountEmail: pubsub.expectedServiceAccount,
+                }),
+              }),
+            );
+            // Pub/Sub carries a Google-signed OIDC token, not a Backstage one; the router verifies it itself.
+            httpRouter.addAuthPolicy({
+              path: '/v1/pubsub/budget',
+              allow: 'unauthenticated',
+            });
+          } else {
+            logger.error(
+              `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.pubsub is enabled without expectedAudience and expectedServiceAccount: the budget push endpoint stays closed`,
+            );
+          }
+        }
+
+        if (config) {
+          // Alerts resolve on their own schedule, with or without the billing export (Pub/Sub BUDGET alerts).
+          await deps.scheduler.scheduleTask({
+            id: ALERT_RESOLVE_JOB,
+            frequency: { minutes: 30 },
+            timeout: { minutes: 5 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${ALERT_RESOLVE_JOB}`,
+              logger,
+              run: () =>
+                runAlertResolution({
+                  store,
+                  quietHours: config.alerts.quietHoursToResolve,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+        }
+
+        if (config) {
+          const gcpCore = deps.gcpCore;
+          await deps.scheduler.scheduleTask({
+            id: BUDGET_SYNC_JOB,
+            frequency: { cron: config.budgetSync.scheduleCron },
+            timeout: { minutes: 10 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${BUDGET_SYNC_JOB}`,
+              logger,
+              run: () =>
+                runBudgetSync({
+                  store,
+                  outbox,
+                  budgets,
+                  gitops: gcpCore.gitops,
+                  audit,
+                  config,
+                  coreShadowMode: gcpCore.settings.shadowMode,
+                  lookupProject,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+          const baseUrl = deps.config.getOptionalString('app.baseUrl');
+          await deps.scheduler.scheduleTask({
+            id: SPEND_NOTIFY_JOB,
+            frequency: { minutes: 5 },
+            timeout: { minutes: 5 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_NOTIFY_JOB}`,
+              logger,
+              run: () =>
+                runRequestNotifications({
+                  store,
+                  outbox,
+                  notifications: gcpCore.notifications,
+                  itsm: gcpCore.itsm,
+                  settings: config.notifications,
+                  link: baseUrl?.startsWith('https://')
+                    ? `${baseUrl.replace(/\/$/, '')}/gcp-spend`
+                    : undefined,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+        }
+
+        if (config?.billingExport.enabled) {
+          await deps.scheduler.scheduleTask({
+            id: SPEND_SCAN_JOB,
+            frequency: { cron: config.billingExport.scanScheduleCron },
+            timeout: { minutes: 30 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_SCAN_JOB}`,
+              logger,
+              run: () =>
+                runSpendScan({
+                  store,
+                  bigQuery: deps.gcpCore.clients.bigQuery,
+                  config,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+        }
+
+        httpRouter.use(router);
+        httpRouter.addAuthPolicy({
+          path: '/v1/health',
+          allow: 'unauthenticated',
+        });
+      },
+    });
+  },
+});

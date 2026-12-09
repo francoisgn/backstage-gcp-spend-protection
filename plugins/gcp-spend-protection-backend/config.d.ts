@@ -1,0 +1,101 @@
+export interface Config {
+  /** gcp-spend-protection plugin (docs: templates/app-config.example.yaml). */
+  gcpSpendProtection?: {
+    /** shadow (default: every external write is logged and audited as shadow_skip) or active. */
+    mode?: 'shadow' | 'active';
+    /** api: Cloud Billing Budgets API directly; gitops: a merge/pull request through gcp-core. */
+    mutationMode?: 'api' | 'gitops';
+    /** ISO 4217 currency of the billing account (amounts are never converted). */
+    currency?: string;
+    /** Cloud Billing account id, read from an environment variable in the adopter's config. */
+    billingAccountId?: string;
+    pubsub?: {
+      enabled?: boolean;
+      /** Audience configured on the push subscription (OIDC token `aud`). */
+      expectedAudience?: string;
+      /** Service account e-mail configured on the push subscription (OIDC token `email`). */
+      expectedServiceAccount?: string;
+      /** Topic the Cloud Billing budgets publish to: `projects/<project>/topics/<topic>`. */
+      topic?: string;
+      /**
+       * mutationMode gitops: read a budget back from the Budgets API (`billing.budgets.list` on the billing account)
+       * before tying it to a project by its display name. false trusts every publisher on the topic. Default true.
+       */
+      verifyBudget?: boolean;
+    };
+    budgetSync?: {
+      /** Cron of the budget-sync job. Default every 10 minutes. */
+      scheduleCron?: string;
+    };
+    gitops?: {
+      /** Repository of the budget files, as gcp-core GitOps names it. Required in `gitops` mutation mode. */
+      repository?: string;
+      /** One file per project; must contain `{projectId}`. Default `gcp-spend-budgets/{projectId}.json`. */
+      pathTemplate?: string;
+      /** Target branch of the merge requests. Default: the repository's default branch, through gcp-core. */
+      baseBranch?: string;
+    };
+    notifications?: {
+      /** E-mail addresses told about exception requests (through gcp-core notifications). */
+      finopsRecipients?: string[];
+      /** Also record an ITSM event for each exception request (through gcp-core ITSM). Default false. */
+      itsm?: boolean;
+    };
+    billingExport?: {
+      enabled?: boolean;
+      /** `<project>.<dataset>.<table>` of the standard usage cost export. */
+      bigqueryTable?: string;
+      location?: string;
+      scanScheduleCron?: string;
+      /** Safety cap per query, in bytes, as a string. */
+      maxBytesBilled?: string;
+    };
+    /** Policy per environment; the environment names are adopter values. */
+    environments?: {
+      [name: string]: {
+        defaultThreshold?: number;
+        minSelfServiceThreshold?: number;
+        maxSelfServiceThreshold?: number;
+        allowHardCap?: boolean;
+        allowedCapModes?: 'soft_only' | 'soft_or_hard' | 'hard_admin_only';
+        defaultHardCapMarginPct?: number;
+        maxHardCapMarginPct?: number;
+      };
+    };
+    pacing?: {
+      enabled?: boolean;
+      mode?: 'proportional' | 'weekly';
+      multiplier?: number;
+      maxWeeklySharePct?: number;
+      minCostFloor?: number;
+    };
+    growthDetection?: {
+      baselineDays?: number;
+      minBaselineDays?: number;
+      minCost24h?: number;
+      criticalMinCost24h?: number;
+      criticalGrowthFactor?: number;
+      warningGrowthFactor?: number;
+      infoGrowthFactor?: number;
+      minRobustZ?: number;
+      criticalDoublingHours?: number;
+      baselineFloor?: number;
+    };
+    alerts?: {
+      /** Hours without a new signal after which an alert is resolved (default 48). */
+      quietHoursToResolve?: number;
+    };
+    enforcement?: {
+      defaultProvider?:
+        | 'gcp-native-spend-cap'
+        | 'reversible-workload-stop'
+        | 'webhook'
+        | 'dry-run';
+      webhook?: {
+        url?: string;
+        /** @visibility secret */
+        bearerToken?: string;
+      };
+    };
+  };
+}
