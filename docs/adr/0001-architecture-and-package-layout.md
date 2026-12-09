@@ -6,7 +6,7 @@
 
 The plugin gives project owners self-service FinOps budgets, pacing and growth alerts, and reversible spend caps
 across Google Cloud projects (spec §1). It is one of the plugins of a suite that share a foundation, `gcp-core`
-([SUITE.md §4](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md)): the project
+([SUITE.md §4](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/suite/SUITE.md)): the project
 access resolver (`GcpCoreService.projects`), the `BigQueryReader`, the GitOps provider (`mutationMode: gitops`), the
 ITSM hook, `shadowWrite()`, the advisory lock, CSV export, notifications and the shared React kit. Plugin-specific
 clients (Cloud Billing Budgets, enforcement APIs) stay in this plugin (SUITE.md §4, last paragraph).
