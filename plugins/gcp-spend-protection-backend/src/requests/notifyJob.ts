@@ -5,6 +5,10 @@
  * created again on a retry (the ITSM event is recorded as delivered on its own, with or without a ticket key), and a
  * mail already sent is never sent again.
  *
+ * Each version of a request gets one mail and one ITSM event (issue #42): a requester update sends both again with
+ * the new amount; the new event (`threshold_request.update`) names the earlier ticket, whose key the request keeps
+ * until the new event brings one, even when the update lands while the run is sending the earlier version.
+ *
  * A request is notified once every configured channel is done. A `skipped` answer (gcp-core `notifications.mode: log`,
  * gcp-core or ITSM in shadow mode), or no channel configured at all (no `finopsRecipients`, `itsm: false`), leaves the
  * request pending: it is counted `skipped` (not a failure of the run) and retried, so it is sent once a real channel
@@ -26,7 +30,9 @@ export interface RequestNotificationDeps {
   store: Pick<SpendStore, 'startJobRun' | 'finishJobRun'>;
   outbox: Pick<
     OutboxStore,
-    'pendingRequestNotifications' | 'recordRequestNotification'
+    | 'pendingRequestNotifications'
+    | 'recordRequestNotification'
+    | 'keepRequestTicket'
   >;
   notifications: NotificationProvider;
   itsm: GcpItsmHook;
@@ -67,20 +73,29 @@ export async function runRequestNotifications(
       // ok: no channel failed; done: every configured channel delivered.
       let ok = true;
       let mayMail = true;
+      let newTicket = false;
       let done =
         deps.settings.itsm || deps.settings.finopsRecipients.length > 0;
       try {
         if (deps.settings.itsm && !itsmRecorded) {
+          // A ticket already on the request belongs to an earlier version (a requester update): this version gets
+          // its own event, which names that ticket.
+          const previous = r.ticketKey;
           const t = await deps.itsm.recordEvent({
             plugin: 'gcp-spend-protection',
-            action: 'threshold_request.create',
+            action: previous
+              ? 'threshold_request.update'
+              : 'threshold_request.create',
             actorEmail: r.requesterEmail,
             projectId: r.projectId,
-            summary: `Budget exception request for ${r.projectId}: ${r.requestedThreshold}`,
+            summary: `Budget exception request for ${r.projectId}: ${
+              r.requestedThreshold
+            }${previous ? ` (updated; previous ticket ${previous})` : ''}`,
             details: {
               requestId: r.id,
               requestedThreshold: r.requestedThreshold,
               requestedCapMode: r.requestedCapMode,
+              ...(previous ? { previousTicketKey: previous } : {}),
             },
           });
           if (t.status === 'failed') {
@@ -93,8 +108,11 @@ export async function runRequestNotifications(
           }
           if (t.status === 'recorded') itsmRecorded = true;
           else done = false;
-          ticketKey = t.ticketKey ?? null;
-          ticketUrl = t.ticketUrl ?? null;
+          if (t.ticketKey) {
+            ticketKey = t.ticketKey;
+            ticketUrl = t.ticketUrl ?? null;
+            newTicket = true;
+          }
           // The mail waits for the ticket on a failure that a retry can clear; an event gcp-core refuses as invalid
           // (INVALID_REQUEST) never gets one, so the mail goes out without it and only the event is retried.
           mayMail = t.status !== 'failed' || t.error === 'INVALID_REQUEST';
@@ -135,7 +153,11 @@ export async function runRequestNotifications(
         deps.now(),
       );
       if (!recorded) {
-        // Changed by its requester (or decided) during the run: the newer version is notified on the next run.
+        // Changed by its requester (or decided) during the run: the newer version is notified on the next run. A
+        // ticket created in this run is still kept on the request, so it is not orphaned and the next event names it.
+        if (newTicket && ticketKey) {
+          await deps.outbox.keepRequestTicket(r.id, ticketKey, ticketUrl);
+        }
         deps.logger.info(
           `${SPEND_NOTIFY_JOB}: request ${r.id} changed during the run; its current version is notified next run`,
         );

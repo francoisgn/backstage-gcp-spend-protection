@@ -175,9 +175,12 @@ writes), opens a new one.
   same growing delay, at most every 6 hours), so it is sent once a real channel is live. A failed mail or ITSM event
   is logged with its error code; the mail waits for the ticket unless gcp-core refuses the event as invalid
   (`INVALID_REQUEST`), then it goes out without a ticket and only the event is retried. The mail and the ITSM event
-  (with or without a ticket key from the hook) are each sent once, even when the other one is retried. A request its
-  requester changes while the job runs is not marked notified with the older amount: the new amount is sent on the
-  next run.
+  (with or without a ticket key from the hook) are each sent once per version of the request, even when the other one
+  is retried. When its requester changes a pending request, the mail and the ITSM event go out again with the new
+  amount: the new event has the action `threshold_request.update` and names the earlier ticket
+  (`details.previousTicketKey`), and the request keeps the earlier ticket key until the new event brings one. A
+  request its requester changes while the job runs is not marked notified with the older amount: the new amount is
+  sent on the next run, and a ticket already created for the older amount is kept on the request.
 - The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
   top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
   where the environment allows it, with its impact warning and confirmation).

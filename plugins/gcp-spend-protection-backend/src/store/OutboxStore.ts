@@ -46,11 +46,12 @@ export interface PendingRequestNotification {
   justification: string;
   createdAt: Date;
   notificationAttempts: number;
+  /** Ticket of the latest ITSM event of this request, kept across a requester update (an earlier version's). */
   ticketKey: string | null;
   ticketUrl: string | null;
   /** The FinOps mail went out (the request may still wait for its ITSM event). */
   mailSent: boolean;
-  /** The ITSM event was recorded (with or without a ticket key): never recorded again. */
+  /** The ITSM event of this version was recorded (with or without a ticket key): never recorded again. */
   itsmRecorded: boolean;
 }
 
@@ -103,6 +104,15 @@ export interface OutboxStore {
     },
     now: Date,
   ): Promise<boolean>;
+  /**
+   * Stores the ticket of an ITSM event sent for a version of `requestId` that changed during the run, so the ticket
+   * is never orphaned; the newer version's event names it. Written whatever the request's version or status.
+   */
+  keepRequestTicket(
+    requestId: number,
+    ticketKey: string,
+    ticketUrl: string | null,
+  ): Promise<void>;
 }
 
 const MINUTE = 60_000;
@@ -235,9 +245,9 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         ticketKey: r.itsm_ticket_key ?? null,
         ticketUrl: r.itsm_ticket_url ?? null,
         mailSent: r.mail_sent_at !== null && r.mail_sent_at !== undefined,
+        // A requester update clears it and keeps the ticket key: the key alone no longer means "recorded".
         itsmRecorded:
-          (r.itsm_recorded_at !== null && r.itsm_recorded_at !== undefined) ||
-          Boolean(r.itsm_ticket_key),
+          r.itsm_recorded_at !== null && r.itsm_recorded_at !== undefined,
       }));
     },
     async recordRequestNotification(request, outcome, now) {
@@ -267,6 +277,11 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         })
         .update(patch);
       return n > 0;
+    },
+    async keepRequestTicket(requestId, ticketKey, ticketUrl) {
+      await knex('spend_threshold_requests')
+        .where({ id: requestId })
+        .update({ itsm_ticket_key: ticketKey, itsm_ticket_url: ticketUrl });
     },
   };
 }
