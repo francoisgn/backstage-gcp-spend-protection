@@ -119,7 +119,9 @@ applies budgets. **Do**:
    stored without an alert): set `billingAccountId` in gitops mode. With `pubsub.verifyBudget: true` (the default)
    the plugin also reads the budget back first (`billing.budgets.list` on the billing account, docs/iam-permissions.md):
    it is tied only when the Budgets API shows the project's budget of that display name with that id, tracking
-   exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id.
+   exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id, with
+   the code `BUDGET_READ_FAILED` and the error class when the read failed (often a missing `billing.budgets.list`), or
+   `BUDGET_NOT_VERIFIED` and the reason (`not_listed`, `other_id`, `not_owned`) when the Budgets API refused it.
    `false` skips the read and trusts every publisher on the topic. **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
    your IaC or delete it. The newest id replaces the recorded one, and an id once replaced is never tied again (it is
