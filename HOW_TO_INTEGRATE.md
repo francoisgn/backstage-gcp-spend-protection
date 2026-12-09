@@ -74,10 +74,13 @@ Backstage backend's service account. Enforcement roles are granted only if a har
 **Stop and ask** before any binding on the billing account. `templates/terraform/main.tf` also grants
 `pubsub.topics.setIamPolicy` on the notification topic only, through a one-permission custom role, to the backend
 (`mutationMode: api`) and, when `pipeline_sa_email` is set, to your IaC pipeline (`gitops`); **stop and ask** if your
-organization does not allow custom roles (docs/iam-permissions.md says what to grant instead). The identities that
-hold `pubsub.topics.setIamPolicy` on the topic can grant themselves the right to publish on it: keep them to those
-two. In `mutationMode: gitops` with `pubsub.enabled`, the backend also needs `billing.budgets.list` on the billing
-account (read only) for `pubsub.verifyBudget` (phase 5); **stop and ask** before that binding too.
+organization does not allow custom roles, or if `terraform apply` refuses the role: set `budget_topic_iam_role` to the
+predefined role your security team accepts (docs/iam-permissions.md), still granted on the topic only. The identities
+that hold `pubsub.topics.setIamPolicy` on the topic can grant themselves the right to publish on it: keep them to
+those two. In `mutationMode: gitops` with `pubsub.enabled`, the backend also needs `billing.budgets.list` on the
+billing account (read only) for `pubsub.verifyBudget` (phase 5): with `mutation_mode_api = false`, the template grants
+it with `roles/billing.viewer` unless `verify_budget = false` (keep that variable equal to `pubsub.verifyBudget`;
+`budget_reader_role` takes a narrower custom role); **stop and ask** before that binding too.
 
 ## Phase 4. Install and configure the Backstage packages
 
@@ -120,7 +123,9 @@ applies budgets. **Do**:
    the plugin also reads the budget back first (`billing.budgets.list` on the billing account, docs/iam-permissions.md):
    it is tied only when the Budgets API shows the project's budget of that display name with that id, tracking
    exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id.
-   `false` skips the read and trusts every publisher on the topic. **Never keep two budgets with the same display
+   `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API
+   is simulated and empty, so `true` ties no budget: try notifications there with `false`, never in production.
+   **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
    your IaC or delete it. The newest id replaces the recorded one, and an id once replaced is never tied again (it is
    named in a backend warning).

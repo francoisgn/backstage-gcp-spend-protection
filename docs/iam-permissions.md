@@ -22,9 +22,13 @@ the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` holds 
 The template's custom role is the least-privilege way to grant `pubsub.topics.setIamPolicy`: one permission, on the
 topic, instead of a Pub/Sub administrator role on the project. Not verified from this repository: whether IAM
 supports this permission in custom roles (the IAM "permissions support level in custom roles" page could not be
-read when the template was written). If `terraform apply` refuses the role, the template is partial for this row:
-grant the permission on the topic only, with a predefined role your security team accepts, and report the refusal
-upstream.
+read, neither when the template was written nor on 2026-12-09). Where your organization or IAM refuses the custom
+role, set the template's `budget_topic_iam_role` to a predefined role that holds the permission: the template then
+creates no custom role and grants that role on the topic only. `roles/pubsub.admin` (Pub/Sub Admin) holds
+`pubsub.topics.setIamPolicy` ([Pub/Sub roles and permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/pubsub),
+read through a web search on 2026-12-09); granted on the topic, it adds no trust beyond the custom role's, because
+whoever may set the topic's IAM policy can already grant themselves any role on it. Never grant it on the project.
+Report the refusal upstream.
 
 ## Budgets (`mutationMode: gitops`): the adopter's IaC pipeline
 
@@ -44,10 +48,21 @@ below), so the backend's service account needs one read right:
 
 | Permission or role | Resource | Why | Source |
 |---|---|---|---|
-| `billing.budgets.list` | The billing account | `budgets.list` of the notified billing account with `scope` set to the project ("Only project scope ... is supported in this field. When this field is set to a project's resource name, the budgets returned are tracking the costs for that project"): the budget is tied only when the project's budget of that display name has the notified id and tracks exactly the project. `roles/billing.costsManager` holds it but also writes budgets; prefer a role that only reads, which this repository has not verified (the IAM role reference could not be read) | `billingAccounts.budgets.list`, Budget API discovery document revision 20261201, read 2026-12-07; [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
+| `billing.budgets.list` (template: `roles/billing.viewer`, Billing Account Viewer, bound when `mutation_mode_api` is `false` and `verify_budget` is `true`) | The billing account | `budgets.list` of the notified billing account with `scope` set to the project ("Only project scope ... is supported in this field. When this field is set to a project's resource name, the budgets returned are tracking the costs for that project"): the budget is tied only when the project's budget of that display name has the notified id and tracks exactly the project. ListBudgets needs "the `billing.budgets.list` permission on the Cloud Billing account"; the Cloud Billing budgets page names Billing Account Viewer, Costs Manager and Administrator for viewing the list of budgets, and Billing Account Viewer is the one that writes nothing (it also shows the account's cost information and transactions). `roles/billing.costsManager` would also write budgets | `billingAccounts.budgets.list`, Budget API discovery document revision 20261201, read 2026-12-07; [Budget API access control](https://docs.cloud.google.com/billing/docs/how-to/budget-api-access-control), [Create, edit, or delete budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets) and [Cloud Billing roles and permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/billing), read through a web search on 2026-12-09 (the pages could not be fetched from the session that wrote this row) |
+
+Narrower than Billing Account Viewer: a custom role holding `billing.budgets.list` alone ("View the list of budgets
+for a Cloud Billing account", [Create custom roles for Cloud Billing accounts](https://docs.cloud.google.com/billing/docs/how-to/custom-roles));
+custom roles for a billing account are created in its organization. Put its name in the template's
+`budget_reader_role`.
 
 Without that right the read fails and nothing is tied (a backend warning names the budget id): grant it, or set
-`pubsub.verifyBudget: false` and accept that every publisher on the topic is trusted (next section).
+`pubsub.verifyBudget: false` (and the template's `verify_budget = false`) and accept that every publisher on the
+topic is trusted (next section).
+
+With gcp-core's simulated clients (`gcpCore.clients.mode: simulated`, its default), the
+plugin reads budgets from an empty simulated Budgets API: in gitops mode with `verifyBudget: true` it ties no budget,
+and every notification is stored without an alert. To try notifications end to end in that setup, set
+`pubsub.verifyBudget: false` for the test only.
 
 ## GitOps and notifications (through gcp-core)
 
