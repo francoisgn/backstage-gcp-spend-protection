@@ -109,7 +109,10 @@ export interface SpendStore {
     resourceName: string,
     expected?: string | null,
   ): Promise<boolean>;
-  /** Whether a notification of `budgetId` was once tied to `projectId` (a budget id the project used before). */
+  /**
+   * Whether `budgetId` is a budget id the project used before: a notification of it was tied to `projectId`, or the
+   * project's record held it and was then replaced (#41).
+   */
   budgetWasTiedTo(projectId: string, budgetId: string): Promise<boolean>;
   findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
   hasBudgetEvent(messageId: string): Promise<boolean>;
@@ -447,18 +450,40 @@ export function createSpendStore(knex: Knex): SpendStore {
         ]);
     },
     async setBudgetResource(projectId, resourceName, expected) {
-      const q = knex('spend_project_policies').where({ project_id: projectId });
-      if (expected === null) q.whereNull('budget_resource_name');
-      else if (expected !== undefined) {
-        q.where({ budget_resource_name: expected });
-      }
-      const n = await q.update({
-        budget_resource_name: resourceName,
-        budget_id: budgetIdOf(resourceName),
+      return knex.transaction(async trx => {
+        const row = await trx('spend_project_policies')
+          .where({ project_id: projectId })
+          .forUpdate()
+          .first('budget_resource_name', 'budget_id');
+        if (!row) return false;
+        const current: string | null = row.budget_resource_name ?? null;
+        if (expected !== undefined && current !== expected) return false;
+        await trx('spend_project_policies')
+          .where({ project_id: projectId })
+          .update({
+            budget_resource_name: resourceName,
+            budget_id: budgetIdOf(resourceName),
+          });
+        // The replaced id is remembered (#41), so it is never tied back from a notification while its replacement
+        // stands, even when it never notified.
+        if (current !== null && current !== resourceName && row.budget_id) {
+          await trx('spend_budget_replaced')
+            .insert({
+              project_id: projectId,
+              budget_id: row.budget_id,
+              replaced_at: trx.fn.now(),
+            })
+            .onConflict(['project_id', 'budget_id'])
+            .ignore();
+        }
+        return true;
       });
-      return n > 0;
     },
     async budgetWasTiedTo(projectId, budgetId) {
+      const replaced = await knex('spend_budget_replaced')
+        .where({ project_id: projectId, budget_id: budgetId })
+        .first('budget_id');
+      if (replaced) return true;
       const r = await knex('spend_budget_events')
         .where({ project_id: projectId, budget_id: budgetId })
         .first('message_id');

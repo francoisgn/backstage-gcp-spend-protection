@@ -9,15 +9,16 @@
  * gitops` the adopter's IaC applies the budget file, so a budget the plugin does not know by id is tied by its display
  * name, `gcp-spend-protection <project-id>`, on its first notification, and its id is recorded (issue #16), only when:
  * the notification names a billing account, that account is the project's (`gcpSpendProtection.billingAccountId`, or
- * gcp-core's project data; neither known: nothing is learned), the id was never tied to the project before (two
- * budgets with one display name never flip the recorded id), and the recorded value is still the one read
- * (compare-and-set).
+ * gcp-core's project data; neither known: nothing is learned), the id is not one the project used before and replaced
+ * (two budgets with one display name never flip the recorded id; the newest keeps it), and the recorded value is
+ * still the one read (compare-and-set). A replaced id is tied back only when the Budgets API no longer lists the budget
+ * that replaced it (issue #41); without the read-back, only an operator reset of the record does it.
  *
  * Trust boundary (issue #44, ADR 0002 amendment of 2026-12-07): the OIDC token authenticates the push subscription,
  * not who published the message, so whoever may publish on the budget topic can write any notification. In gitops
  * mode a budget id is therefore tied only once the Budgets API shows it (`budgets.list` of the notified account with
- * `scope` set to the project, the budget-sync job's own lookup): same display name, same id, tracking exactly the
- * project. `gcpSpendProtection.pubsub.verifyBudget: false` switches the read off (then every publisher is trusted).
+ * `scope` set to the project): one of the project's budgets with the plugin's display name has that id and tracks
+ * exactly the project. `gcpSpendProtection.pubsub.verifyBudget: false` switches the read off (then every publisher is trusted).
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import {
@@ -55,7 +56,7 @@ export interface PushDeps {
    * gitops: reads a budget back before it is tied to a project. Undefined only with
    * `gcpSpendProtection.pubsub.verifyBudget: false`.
    */
-  budgets?: Pick<BudgetsClient, 'findByDisplayName'>;
+  budgets?: Pick<BudgetsClient, 'listByDisplayName'>;
   /** The project's billing account and number from gcp-core (the account is used when `billingAccountId` is not set). */
   lookupProject(
     projectId: string,
@@ -81,16 +82,19 @@ async function expectedAccount(
 }
 
 /**
- * Whether the Budgets API holds `name` as the project's budget: the budget of the account scoped to the project with
- * the plugin's display name has that very name and tracks exactly the project. Any failure answers false.
+ * The Budgets API's view of the project's budgets (gitops read-back): every budget of the account scoped to the
+ * project with the plugin's display name. `name` is vouched for when one of them has that very name and tracks exactly
+ * the project; `recorded` (the id the project holds now) is `listed` when it is still one of them. Any failure:
+ * nothing is vouched for, and `recorded` counts as listed (a replaced id is never tied back on a failed read).
  */
-async function budgetIsOnGoogle(
+async function readOnGoogle(
   deps: PushDeps,
   projectId: string,
   account: string,
   name: string,
-): Promise<boolean> {
-  if (!deps.budgets) return true;
+  recorded: string | null,
+): Promise<{ vouched: boolean; recordedListed: boolean }> {
+  if (!deps.budgets) return { vouched: true, recordedListed: true };
   try {
     let projectNumber: string | undefined;
     try {
@@ -98,22 +102,26 @@ async function budgetIsOnGoogle(
     } catch {
       projectNumber = undefined;
     }
-    const listed = await deps.budgets.findByDisplayName(
+    const listed = await deps.budgets.listByDisplayName(
       account,
       budgetDisplayName(projectId),
       `projects/${projectId}`,
     );
-    return (
-      !!listed &&
-      listed.name === name &&
-      budgetIsOwnedBy(
-        listed,
-        { billingAccountId: account, projectId, projectNumber },
-        { scopeListed: true },
-      )
-    );
+    return {
+      vouched: listed.some(
+        b =>
+          b.name === name &&
+          budgetIsOwnedBy(
+            b,
+            { billingAccountId: account, projectId, projectNumber },
+            { scopeListed: true },
+          ),
+      ),
+      recordedListed:
+        recorded !== null && listed.some(b => b.name === recorded),
+    };
   } catch {
-    return false;
+    return { vouched: false, recordedListed: true };
   }
 }
 
@@ -139,30 +147,38 @@ async function learnBudget(
     );
     return undefined;
   }
-  if (
-    policy.budgetResourceName &&
-    (await deps.store.budgetWasTiedTo(projectId, n.budgetId))
-  ) {
+  const recorded = policy.budgetResourceName ?? null;
+  // An id the project used before (tied, or recorded and replaced) is never tied back while the budget that replaced
+  // it stands (#41): two budgets with one display name never flip the record, and the newest id keeps it.
+  const replaced =
+    recorded !== null &&
+    (await deps.store.budgetWasTiedTo(projectId, n.budgetId));
+  const replacedWarning = () =>
     deps.logger.warn(
-      `Budget ${n.budgetId} carries the display name of ${projectId} but was replaced by ${policy.budgetResourceName}: two budgets share the name, delete or import the older one`,
+      `Budget ${n.budgetId} carries the display name of ${projectId} but was replaced by ${recorded}: two budgets share the name, delete or import the older one`,
     );
+  if (replaced && !deps.budgets) {
+    replacedWarning();
     return undefined;
   }
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
-  if (!(await budgetIsOnGoogle(deps, projectId, account, name))) {
+  const google = await readOnGoogle(deps, projectId, account, name, recorded);
+  if (!google.vouched) {
     deps.logger.warn(
       `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (or could not be read)`,
     );
     return undefined;
   }
-  const set = await deps.store.setBudgetResource(
-    projectId,
-    name,
-    policy.budgetResourceName,
-  );
+  if (replaced && google.recordedListed) {
+    replacedWarning();
+    return undefined;
+  }
+  const set = await deps.store.setBudgetResource(projectId, name, recorded);
   if (!set) return undefined; // recorded meanwhile by another writer: theirs stands
   deps.logger.info(
-    `Budget ${n.budgetId} tied to ${projectId} by its display name`,
+    replaced
+      ? `Budget ${n.budgetId} tied back to ${projectId}: the Budgets API no longer lists ${recorded}, which had replaced it`
+      : `Budget ${n.budgetId} tied to ${projectId} by its display name`,
   );
   return { ...policy, budgetResourceName: name };
 }

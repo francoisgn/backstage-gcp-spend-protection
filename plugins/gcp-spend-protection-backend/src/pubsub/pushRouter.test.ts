@@ -79,6 +79,8 @@ function setup(
     ).map(p => [p.projectId, { ...p }]),
   );
   const events = new Map<string, unknown>();
+  /** Mirrors the store's `spend_budget_replaced`: `${projectId} ${budgetId}` of each replaced record. */
+  const replaced = new Set<string>();
   const signals: unknown[] = [];
   let apply = async (_s: unknown): Promise<void> => {};
   const deps: PushDeps = {
@@ -121,12 +123,18 @@ function setup(
         if (expected !== undefined && p.budgetResourceName !== expected) {
           return false;
         }
+        if (p.budgetResourceName && p.budgetResourceName !== name) {
+          replaced.add(`${projectId} ${p.budgetResourceName.split('/').pop()}`);
+        }
         p.budgetResourceName = name;
         return true;
       },
       async budgetWasTiedTo(projectId: string, budgetId: string) {
-        return [...events.values()].some(
-          (e: any) => e.projectId === projectId && e.budgetId === budgetId,
+        return (
+          replaced.has(`${projectId} ${budgetId}`) ||
+          [...events.values()].some(
+            (e: any) => e.projectId === projectId && e.budgetId === budgetId,
+          )
         );
       },
       // Mirrors the store's transaction: duplicate → nothing; a failing signal → nothing stored.
@@ -464,8 +472,8 @@ describe('POST /v1/pubsub/budget', () => {
             budgets: [],
           });
           const find = jest
-            .spyOn(budgets, 'findByDisplayName')
-            .mockResolvedValue(byNumber);
+            .spyOn(budgets, 'listByDisplayName')
+            .mockResolvedValue([byNumber]);
           await send(app);
           expect(find).toHaveBeenCalledWith(
             ACCOUNT,
@@ -498,11 +506,135 @@ describe('POST /v1/pubsub/budget', () => {
           policies: unlearned,
         });
         jest
-          .spyOn(budgets, 'findByDisplayName')
+          .spyOn(budgets, 'listByDisplayName')
           .mockRejectedValue(new Error('PERMISSION_DENIED'));
         expect((await send(app)).status).toBe(204);
         expect(signals).toEqual([]);
         expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+      });
+
+      describe('a replaced budget id (#41)', () => {
+        const ZNAME = 'billingAccounts/000000-000000-000000/budgets/tf-new';
+        const Z = other({ name: ZNAME });
+        const XNAME = 'billingAccounts/000000-000000-000000/budgets/api-x';
+        const X = other({ name: XNAME });
+
+        it('A: a budget replaced by a duplicate is tied again once the Budgets API no longer lists the duplicate', async () => {
+          const { app, signals, policies, budgets, deps } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+            budgets: [IAC_BUDGET, Z],
+          });
+          await send(app, tfAttributes, 'm-1'); // Y tied
+          await send(app, { ...tfAttributes, budgetId: 'tf-new' }, 'm-2'); // Z: the newest replaces it
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            ZNAME,
+          );
+          await send(app, tfAttributes, 'm-3'); // Y: replaced while Z is listed
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            ZNAME,
+          );
+          expect(signals).toHaveLength(2);
+          expect(deps.logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('tf-budget-9'),
+          );
+          budgets.remove(ZNAME); // the duplicate is deleted
+          await send(app, tfAttributes, 'm-4');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+          expect(signals).toHaveLength(3);
+          // The deleted duplicate is not listed: a late notification of it ties nothing.
+          await send(app, { ...tfAttributes, budgetId: 'tf-new' }, 'm-5');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+          expect(signals).toHaveLength(3);
+        });
+
+        it('B: the newest id wins over a recorded budget that never notified, in both orders of the listing', async () => {
+          for (const listing of [
+            [X, IAC_BUDGET],
+            [IAC_BUDGET, X],
+          ]) {
+            const { app, signals, policies } = setup(true, {
+              mutationMode: 'gitops',
+              billingAccountId: ACCOUNT,
+              // The budget-sync job recorded X in mutationMode api; it never notified.
+              policies: [
+                { projectId: 'demo-project-002', budgetResourceName: XNAME },
+              ],
+              budgets: listing,
+            });
+            await send(app, tfAttributes, 'm-1'); // Y, the IaC budget, replaces X
+            expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+              IAC_BUDGET.name,
+            );
+            await send(app, { ...tfAttributes, budgetId: 'api-x' }, 'm-2');
+            expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+              IAC_BUDGET.name,
+            );
+            expect(signals).toHaveLength(1);
+          }
+        });
+
+        it('B, pubsub.verifyBudget false: a recorded budget that never notified does not take the record back', async () => {
+          const { app, signals, policies } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: [
+              { projectId: 'demo-project-002', budgetResourceName: XNAME },
+            ],
+            budgets: 'off',
+          });
+          await send(app, tfAttributes, 'm-1');
+          await send(app, { ...tfAttributes, budgetId: 'api-x' }, 'm-2');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+          expect(signals).toHaveLength(1);
+        });
+
+        it('A, pubsub.verifyBudget false: no automatic recovery; the operator reset (record cleared) ties the next notification', async () => {
+          const { app, signals, policies } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+            budgets: 'off',
+          });
+          await send(app, tfAttributes, 'm-1');
+          await send(app, { ...tfAttributes, budgetId: 'tf-new' }, 'm-2');
+          await send(app, tfAttributes, 'm-3');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            ZNAME,
+          );
+          policies.get('demo-project-002')!.budgetResourceName = null; // operator reset
+          await send(app, tfAttributes, 'm-4');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+          expect(signals).toHaveLength(3);
+        });
+
+        it('a Budgets API failure never ties a replaced id back', async () => {
+          const { app, policies, budgets } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+            budgets: [IAC_BUDGET, Z],
+          });
+          await send(app, tfAttributes, 'm-1');
+          await send(app, { ...tfAttributes, budgetId: 'tf-new' }, 'm-2');
+          budgets.remove(ZNAME);
+          jest
+            .spyOn(budgets, 'listByDisplayName')
+            .mockRejectedValue(new Error('down'));
+          await send(app, tfAttributes, 'm-3');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            ZNAME,
+          );
+        });
       });
 
       it('pubsub.verifyBudget false: ties by display name and account alone, as before', async () => {

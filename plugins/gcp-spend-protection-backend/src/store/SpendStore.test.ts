@@ -166,6 +166,44 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
       .del();
   });
 
+  it('remembers the budget ids a project recorded and then replaced, even without a notification (#41)', async () => {
+    await store.upsertPolicy({
+      projectId: 'demo-project-005',
+      environment: 'env-a',
+      monthlyThreshold: 1000,
+      currency: 'EUR',
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+      enforcementProvider: null,
+      pacingEnabled: true,
+      pacingConfig: null,
+      budgetResourceName: null,
+      updatedBy: 'owner@example.com',
+      updatedAt: t0,
+    });
+    const x = 'billingAccounts/<billing-account-id>/budgets/b-x';
+    const y = 'billingAccounts/<billing-account-id>/budgets/b-y';
+    expect(await store.setBudgetResource('demo-project-005', x, null)).toBe(
+      true,
+    );
+    expect(await store.budgetWasTiedTo('demo-project-005', 'b-x')).toBe(false);
+    // A compare-and-set that loses replaces nothing, so it remembers nothing.
+    expect(await store.setBudgetResource('demo-project-005', y, 'x')).toBe(
+      false,
+    );
+    expect(await store.budgetWasTiedTo('demo-project-005', 'b-x')).toBe(false);
+    expect(await store.setBudgetResource('demo-project-005', y, x)).toBe(true);
+    expect(await store.budgetWasTiedTo('demo-project-005', 'b-x')).toBe(true);
+    expect(await store.budgetWasTiedTo('demo-project-005', 'b-y')).toBe(false);
+    expect(await store.budgetWasTiedTo('other-project', 'b-x')).toBe(false);
+    // Recording the same name again replaces nothing; tying the old id back is remembered the other way round.
+    expect(await store.setBudgetResource('demo-project-005', y)).toBe(true);
+    expect(await store.budgetWasTiedTo('demo-project-005', 'b-y')).toBe(false);
+    expect(await store.setBudgetResource('demo-project-005', x, y)).toBe(true);
+    expect(await store.budgetWasTiedTo('demo-project-005', 'b-y')).toBe(true);
+    expect(await store.budgetWasTiedTo('demo-project-005', 'b-x')).toBe(true);
+  });
+
   it('stores a Pub/Sub message once by message_id', async () => {
     const event = {
       messageId: 'm-1',

@@ -118,12 +118,17 @@ applies budgets. **Do**:
    the billing account gcp-core reports for the project. With neither, nothing is tied (the notifications are
    stored without an alert): set `billingAccountId` in gitops mode. With `pubsub.verifyBudget: true` (the default)
    the plugin also reads the budget back first (`billing.budgets.list` on the billing account, docs/iam-permissions.md):
-   it is tied only when the Budgets API shows the project's budget of that display name with that id, tracking
-   exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id.
+   it is tied only when the Budgets API lists, among the project's budgets of that display name, one with that id
+   tracking exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id.
    `false` skips the read and trusts every publisher on the topic. **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
-   your IaC or delete it. The newest id replaces the recorded one, and an id once replaced is never tied again (it is
-   named in a backend warning).
+   your IaC or delete it. The newest id replaces the recorded one (whether the plugin or a notification recorded it),
+   and an id once replaced is not tied again while the budget that replaced it stands (it is named in a backend
+   warning). With `pubsub.verifyBudget: true`, it is tied back on its next notification once the Budgets API no longer
+   lists the budget that replaced it (you deleted the duplicate). With `false` the plugin cannot see that: after
+   deleting the duplicate, clear the project's record (operator reset, on the plugin's database:
+   `UPDATE spend_project_policies SET budget_resource_name = NULL, budget_id = NULL WHERE project_id = '<project-id>'`)
+   and the next notification of the remaining budget is tied.
 4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
    never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
    right beyond that repository.

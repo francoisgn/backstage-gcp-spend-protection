@@ -104,6 +104,31 @@ describe('createGoogleBudgetsClient (shapes from the Budget API v1 REST referenc
     expect(calls[1].query.pageToken).toBe('p2');
   });
 
+  it('lists every budget of the scope with the display name, across pages (#41: is the replacing budget still there?)', async () => {
+    const other = { ...desired, displayName: 'someone else', name: 'n0' };
+    const first = { ...desired, name: `billingAccounts/${ACCOUNT}/budgets/b1` };
+    const second = { ...desired, name: `billingAccounts/${ACCOUNT}/budgets/b2` };
+    const { http, calls } = recordingHttp(req =>
+      req.query.pageToken
+        ? { budgets: [second] }
+        : { budgets: [other, first], nextPageToken: 'p2' },
+    );
+    const listed = await createGoogleBudgetsClient({ http }).listByDisplayName(
+      ACCOUNT,
+      desired.displayName,
+      'projects/demo-project-001',
+    );
+    expect(listed.map(b => b.name)).toEqual([first.name, second.name]);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: `${BASE}/billingAccounts/${ACCOUNT}/budgets`,
+      query: { scope: 'projects/demo-project-001', pageSize: 100 },
+      operation: 'budgets.list',
+    });
+    expect(calls[1].query.pageToken).toBe('p2');
+  });
+
   it('answers undefined when no budget of the scope has the display name', async () => {
     const { http } = recordingHttp(() => ({}));
     expect(
@@ -148,6 +173,16 @@ describe('createSimulatedBudgetsClient', () => {
         'projects/demo-project-001',
       ),
     ).toBeUndefined();
+    const twin = await sim.create(ACCOUNT, desired);
+    expect(
+      (
+        await sim.listByDisplayName(
+          ACCOUNT,
+          desired.displayName,
+          'projects/demo-project-001',
+        )
+      ).map(b => b.name),
+    ).toEqual([created.name, twin.name]);
     sim.remove(created.name!);
     expect(await sim.get(created.name!)).toBeUndefined();
   });

@@ -39,6 +39,15 @@ export interface BudgetsClient {
     displayName: string,
     scope: string,
   ): Promise<CloudBillingBudget | undefined>;
+  /**
+   * Every budget of the billing account that tracks `scope` and carries `displayName`, in list order: the push
+   * endpoint's gitops read-back must know whether a replacing budget is still there (#41).
+   */
+  listByDisplayName(
+    billingAccountId: string,
+    displayName: string,
+    scope: string,
+  ): Promise<CloudBillingBudget[]>;
 }
 
 const BASE = 'https://billingbudgets.googleapis.com/v1';
@@ -73,6 +82,43 @@ export function createGoogleBudgetsClient(options: {
   http: GcpHttpClient;
 }): BudgetsClient {
   const { http } = options;
+  /** `budgets.list` of the scope, page by page; stops at the first match when `first`. */
+  const walk = async (
+    billingAccountId: string,
+    displayName: string,
+    scope: string,
+    first: boolean,
+  ): Promise<CloudBillingBudget[]> => {
+    const url = `${BASE}/billingAccounts/${checkAccount(
+      billingAccountId,
+    )}/budgets`;
+    const matches: CloudBillingBudget[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < LIST_MAX_PAGES; page++) {
+      const res = await http.request<{
+        budgets?: CloudBillingBudget[];
+        nextPageToken?: string;
+      }>({
+        method: 'GET',
+        url,
+        query: { scope, pageSize: LIST_PAGE_SIZE, pageToken },
+        target: 'billingbudgets',
+        operation: 'budgets.list',
+        origin: 'JOB',
+      });
+      for (const b of res?.budgets ?? []) {
+        if (b.displayName !== displayName) continue;
+        matches.push(b);
+        if (first) return matches;
+      }
+      if (!res?.nextPageToken) return matches;
+      pageToken = res.nextPageToken;
+    }
+    throw new GcpCoreError(
+      'UPSTREAM_UNAVAILABLE',
+      `more than ${LIST_MAX_PAGES * LIST_PAGE_SIZE} budgets track ${scope}`,
+    );
+  };
   return {
     async get(name) {
       try {
@@ -114,33 +160,11 @@ export function createGoogleBudgetsClient(options: {
       });
     },
     async findByDisplayName(billingAccountId, displayName, scope) {
-      const url = `${BASE}/billingAccounts/${checkAccount(
-        billingAccountId,
-      )}/budgets`;
-      let pageToken: string | undefined;
-      for (let page = 0; page < LIST_MAX_PAGES; page++) {
-        const res = await http.request<{
-          budgets?: CloudBillingBudget[];
-          nextPageToken?: string;
-        }>({
-          method: 'GET',
-          url,
-          query: { scope, pageSize: LIST_PAGE_SIZE, pageToken },
-          target: 'billingbudgets',
-          operation: 'budgets.list',
-          origin: 'JOB',
-        });
-        const found = (res?.budgets ?? []).find(
-          b => b.displayName === displayName,
-        );
-        if (found) return found;
-        if (!res?.nextPageToken) return undefined;
-        pageToken = res.nextPageToken;
-      }
-      throw new GcpCoreError(
-        'UPSTREAM_UNAVAILABLE',
-        `more than ${LIST_MAX_PAGES * LIST_PAGE_SIZE} budgets track ${scope}`,
-      );
+      const [found] = await walk(billingAccountId, displayName, scope, true);
+      return found;
+    },
+    async listByDisplayName(billingAccountId, displayName, scope) {
+      return walk(billingAccountId, displayName, scope, false);
     },
   };
 }
@@ -180,15 +204,24 @@ export function createSimulatedBudgetsClient(): BudgetsClient & {
       return copy(stored);
     },
     async findByDisplayName(billingAccountId, displayName, scope) {
+      const [found] = await this.listByDisplayName(
+        billingAccountId,
+        displayName,
+        scope,
+      );
+      return found;
+    },
+    async listByDisplayName(billingAccountId, displayName, scope) {
       calls.push(`list ${billingAccountId}`);
       const prefix = `billingAccounts/${checkAccount(billingAccountId)}/`;
-      const found = [...budgets.values()].find(
-        b =>
-          b.name!.startsWith(prefix) &&
-          b.displayName === displayName &&
-          b.budgetFilter.projects.includes(scope),
-      );
-      return found ? copy(found) : undefined;
+      return [...budgets.values()]
+        .filter(
+          b =>
+            b.name!.startsWith(prefix) &&
+            b.displayName === displayName &&
+            b.budgetFilter.projects.includes(scope),
+        )
+        .map(copy);
     },
     async patch(budget) {
       const name = checkName(budget.name);
