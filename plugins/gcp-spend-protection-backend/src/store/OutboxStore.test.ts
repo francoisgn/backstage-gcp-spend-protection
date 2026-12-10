@@ -335,12 +335,22 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         requestedThreshold: 20000,
         createdAt: later(1),
       });
-      await outbox.keepRequestTicket(id, 'SIM-9', null);
+      await outbox.keepRequestEvent(id, T0, { key: 'SIM-9', url: null });
       const [row] = await knex('spend_threshold_requests').where({ id });
       expect(row).toMatchObject({
         itsm_ticket_key: 'SIM-9',
         itsm_ticket_url: null,
         itsm_recorded_at: null,
+      });
+      expect(
+        (await outbox.pendingRequestNotifications(later(2), 100)).find(
+          r => r.id === id,
+        ),
+      ).toMatchObject({
+        itsmRecorded: false,
+        earlierEventRecorded: true,
+        ticketKey: 'SIM-9',
+        ticketIsCurrent: false,
       });
     });
 
@@ -351,9 +361,7 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
       );
       const config = { directory, tableName: 'spend_knex_migrations' };
       const [, last] = await knex.migrate.down(config);
-      expect(last).toEqual([
-        expect.stringContaining('request_itsm_recorded_backfill'),
-      ]);
+      expect(last).toEqual([expect.stringContaining('request_itsm_versions')]);
       const [{ id }] = await knex('spend_threshold_requests')
         .insert({
           project_id: 'demo-project-004',
@@ -367,9 +375,57 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         })
         .returning('id');
       await knex.migrate.latest(config);
-      const legacy = (await outbox.pendingRequestNotifications(later(1), 100))
-        .find(r => r.id === Number(id));
+      const legacy = (
+        await outbox.pendingRequestNotifications(later(1), 100)
+      ).find(r => r.id === Number(id));
       expect(legacy).toMatchObject({ itsmRecorded: true, ticketKey: 'SIM-3' });
+    });
+
+    it('running the migration again (down, then latest) never marks a new, unsent version recorded (#42)', async () => {
+      const directory = resolvePackagePath(
+        '@gcp-backstage/backstage-plugin-gcp-spend-protection-backend',
+        'migrations',
+      );
+      const config = { directory, tableName: 'spend_knex_migrations' };
+      const spend = createSpendStore(knex);
+      const input = {
+        projectId: 'demo-project-005',
+        requesterEmail: 'owner@example.com',
+        requestedThreshold: 9000,
+        requestedCapMode: 'SOFT' as const,
+        requestedMarginPct: null,
+        justification: 'launch month',
+        createdAt: T0,
+      };
+      const { id } = await spend.createThresholdRequest(input);
+      const mine = async (at: Date) =>
+        (await outbox.pendingRequestNotifications(at, 100)).find(
+          r => r.id === id,
+        );
+      await outbox.recordRequestNotification(
+        (await mine(T0))!,
+        {
+          notified: true,
+          mailSent: true,
+          itsmRecorded: true,
+          ticketKey: 'SIM-5',
+          ticketUrl: null,
+        },
+        T0,
+      );
+      // A requester update: the new version keeps the earlier ticket key and is not recorded yet.
+      await spend.createThresholdRequest({
+        ...input,
+        requestedThreshold: 20000,
+        createdAt: later(5),
+      });
+      await knex.migrate.down(config);
+      await knex.migrate.latest(config);
+      expect(await mine(later(6))).toMatchObject({
+        requestedThreshold: 20000,
+        itsmRecorded: false,
+        ticketKey: 'SIM-5',
+      });
     });
   });
 });
