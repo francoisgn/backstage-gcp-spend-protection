@@ -32,6 +32,21 @@ variable "mutation_mode_api" {
   type        = bool
   default     = true
 }
+variable "verify_budget" {
+  description = "Same value as gcpSpendProtection.pubsub.verifyBudget (default true): in mutationMode gitops the backend reads a notified budget back (budgets.list) before it ties it to a project."
+  type        = bool
+  default     = true
+}
+variable "budget_reader_role" {
+  description = "mutationMode gitops with verify_budget: the role holding billing.budgets.list granted to the backend on the billing account. Default roles/billing.viewer (reads only); an organization custom role holding billing.budgets.list alone is narrower (docs/iam-permissions.md)."
+  type        = string
+  default     = "roles/billing.viewer"
+}
+variable "budget_topic_iam_role" {
+  description = "Role that grants pubsub.topics.setIamPolicy on the budget topic only. Empty (default): the one-permission custom role below. Otherwise a predefined role holding that permission (for example roles/pubsub.admin), where your organization refuses the custom role (docs/iam-permissions.md)."
+  type        = string
+  default     = ""
+}
 
 resource "google_project_iam_member" "bq_job_user" {
   project = var.query_project_id
@@ -53,6 +68,19 @@ resource "google_billing_account_iam_member" "budgets" {
   member             = "serviceAccount:${var.backstage_sa_email}"
 }
 
+# mutationMode gitops: the backend writes no budget, but with pubsub.verifyBudget (default true) it lists the notified
+# billing account's budgets scoped to the project before it ties a notification to that project ("the caller must have
+# the billing.budgets.list permission on the Cloud Billing account": ListBudgets, Budget API access control). In api
+# mode roles/billing.costsManager above already holds billing.budgets.list. Default role: Billing Account Viewer, which
+# the Cloud Billing budgets page names for viewing the list of budgets and which writes nothing
+# (docs/iam-permissions.md cites the pages).
+resource "google_billing_account_iam_member" "budgets_read" {
+  count              = !var.mutation_mode_api && var.verify_budget ? 1 : 0
+  billing_account_id = var.billing_account_id
+  role               = var.budget_reader_role
+  member             = "serviceAccount:${var.backstage_sa_email}"
+}
+
 # The Budgets API requires `pubsub.topics.setIamPolicy` on the notification topic from whoever writes a budget with
 # `notificationsRule.pubsubTopic` ("If not set, the API call fails with PERMISSION_DENIED": NotificationsRule.pubsubTopic,
 # Budget API discovery document revision 20261201). Least privilege: a custom role holding that one permission,
@@ -60,8 +88,9 @@ resource "google_billing_account_iam_member" "budgets" {
 # (`projects.topics.setIamPolicy`, Pub/Sub API discovery document revision 20261202); a project custom role is granted
 # as `projects/<project>/roles/<role-id>` (Terraform google provider docs, pubsub_topic_iam and
 # google_project_iam_custom_role, hashicorp/terraform-provider-google a589d8c). Not verified here: whether this
-# permission is supported in custom roles (IAM "custom roles permissions support" page); if your organization refuses
-# it, grant a predefined role that holds it on the topic only, after review (docs/iam-permissions.md).
+# permission is supported in custom roles (IAM "custom roles permissions support" page). Where the custom role is
+# refused, set var.budget_topic_iam_role to a predefined role that holds the permission (roles/pubsub.admin does,
+# IAM Pub/Sub roles reference): it is granted on the topic only and no custom role is created (docs/iam-permissions.md).
 # Whoever holds this permission can grant themselves the right to publish on the topic, which the plugin trusts: bind
 # it to no one else than the members below.
 locals {
@@ -72,7 +101,7 @@ locals {
 }
 
 resource "google_project_iam_custom_role" "budget_topic_iam" {
-  count       = length(local.budget_topic_iam_members) > 0 ? 1 : 0
+  count       = length(local.budget_topic_iam_members) > 0 && var.budget_topic_iam_role == "" ? 1 : 0
   project     = var.pubsub_project_id
   role_id     = "gcpSpendBudgetTopicIam"
   title       = "gcp-spend-protection budget topic IAM"
@@ -84,6 +113,6 @@ resource "google_pubsub_topic_iam_member" "budget_topic_iam" {
   for_each = toset(local.budget_topic_iam_members)
   project  = google_pubsub_topic.budget.project
   topic    = google_pubsub_topic.budget.name
-  role     = google_project_iam_custom_role.budget_topic_iam[0].name
+  role     = var.budget_topic_iam_role != "" ? var.budget_topic_iam_role : one(google_project_iam_custom_role.budget_topic_iam[*].name)
   member   = each.value
 }

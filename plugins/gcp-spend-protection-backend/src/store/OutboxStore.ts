@@ -46,11 +46,19 @@ export interface PendingRequestNotification {
   justification: string;
   createdAt: Date;
   notificationAttempts: number;
+  /** Ticket of the latest ITSM event of this request, kept across a requester update (an earlier version's). */
   ticketKey: string | null;
   ticketUrl: string | null;
+  /** The ticket key was created for this version of the request (false: an earlier version's, or none). */
+  ticketIsCurrent: boolean;
+  /**
+   * An ITSM event was recorded for an earlier version of this request (with or without a ticket key): the event of
+   * this version is an update.
+   */
+  earlierEventRecorded: boolean;
   /** The FinOps mail went out (the request may still wait for its ITSM event). */
   mailSent: boolean;
-  /** The ITSM event was recorded (with or without a ticket key): never recorded again. */
+  /** The ITSM event of this version was recorded (with or without a ticket key): never recorded again. */
   itsmRecorded: boolean;
   /**
    * Why the notification failed for good (`notify_failed`), e.g. `INVALID_REQUEST` when gcp-core refused the ITSM
@@ -105,14 +113,33 @@ export interface OutboxStore {
       itsmRecorded?: boolean;
       /** The ITSM event was refused for good (terminal `notify_failed`, with this reason): never sent again. */
       notifyFailedReason?: string;
+      /** A ticket created by this version's ITSM event; omitted when the event brought none. */
       ticketKey?: string | null;
       ticketUrl?: string | null;
     },
     now: Date,
   ): Promise<boolean>;
+  /**
+   * Records that an ITSM event was recorded for `version` (its `created_at`) of `requestId`, which changed during the
+   * run, with the ticket it brought if any: the ticket is never orphaned, and the newer version's event is an update
+   * that names it. Written whatever the request's version or status.
+   */
+  keepRequestEvent(
+    requestId: number,
+    version: Date,
+    ticket: { key: string; url: string | null } | null,
+  ): Promise<void>;
 }
 
 const MINUTE = 60_000;
+
+/** Two timestamps of the same version (`created_at`), as the driver returns them. */
+function sameTime(a: unknown, b: unknown): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return false;
+  }
+  return new Date(a as Date).getTime() === new Date(b as Date).getTime();
+}
 /** 5 min, 10, 20… capped at 6 h. */
 export const retryDelayMs = (attempts: number) =>
   Math.min(5 * MINUTE * 2 ** Math.max(0, attempts - 1), 6 * 60 * MINUTE);
@@ -241,10 +268,17 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         notificationAttempts: Number(r.notification_attempts),
         ticketKey: r.itsm_ticket_key ?? null,
         ticketUrl: r.itsm_ticket_url ?? null,
+        ticketIsCurrent:
+          Boolean(r.itsm_ticket_key) &&
+          sameTime(r.itsm_ticket_for, r.created_at),
+        earlierEventRecorded:
+          r.itsm_recorded_for !== null &&
+          r.itsm_recorded_for !== undefined &&
+          !sameTime(r.itsm_recorded_for, r.created_at),
         mailSent: r.mail_sent_at !== null && r.mail_sent_at !== undefined,
+        // A requester update clears it and keeps the ticket key: the key alone no longer means "recorded".
         itsmRecorded:
-          (r.itsm_recorded_at !== null && r.itsm_recorded_at !== undefined) ||
-          Boolean(r.itsm_ticket_key),
+          r.itsm_recorded_at !== null && r.itsm_recorded_at !== undefined,
         notifyFailedReason: r.notify_failed_reason ?? null,
       }));
     },
@@ -252,12 +286,16 @@ export function createOutboxStore(knex: Knex): OutboxStore {
       const patch: Record<string, unknown> = {};
       if (outcome.ticketKey !== undefined) {
         patch.itsm_ticket_key = outcome.ticketKey;
+        patch.itsm_ticket_for = outcome.ticketKey ? request.createdAt : null;
       }
       if (outcome.ticketUrl !== undefined) {
         patch.itsm_ticket_url = outcome.ticketUrl;
       }
       if (outcome.mailSent) patch.mail_sent_at = now;
-      if (outcome.itsmRecorded) patch.itsm_recorded_at = now;
+      if (outcome.itsmRecorded) {
+        patch.itsm_recorded_at = now;
+        patch.itsm_recorded_for = request.createdAt;
+      }
       if (outcome.notifyFailedReason) {
         patch.notify_failed_at = now;
         patch.notify_failed_reason = outcome.notifyFailedReason;
@@ -279,6 +317,20 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         })
         .update(patch);
       return n > 0;
+    },
+    async keepRequestEvent(requestId, version, ticket) {
+      await knex('spend_threshold_requests')
+        .where({ id: requestId })
+        .update({
+          itsm_recorded_for: version,
+          ...(ticket
+            ? {
+                itsm_ticket_key: ticket.key,
+                itsm_ticket_url: ticket.url,
+                itsm_ticket_for: version,
+              }
+            : {}),
+        });
     },
   };
 }

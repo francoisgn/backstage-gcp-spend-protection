@@ -22,6 +22,8 @@ gcpSpendProtection:
     topic: ${SPEND_BUDGET_TOPIC}
     # mutationMode gitops: read a budget back from the Budgets API (billing.budgets.list on the billing account) before
     # tying its notifications to a project. false trusts every publisher on the topic (docs/iam-permissions.md).
+    # templates/terraform/main.tf grants that read (verify_budget, budget_reader_role). With gcp-core's simulated
+    # clients the simulated Budgets API is empty: true ties no budget, so notifications raise no alert.
     verifyBudget: true
 
   # The budget-sync job mirrors each saved threshold into one Cloud Billing budget (api) or a budget file (gitops).
