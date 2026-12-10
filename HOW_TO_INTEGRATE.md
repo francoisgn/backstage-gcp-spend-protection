@@ -119,7 +119,9 @@ applies budgets. **Do**:
    stored without an alert): set `billingAccountId` in gitops mode. With `pubsub.verifyBudget: true` (the default)
    the plugin also reads the budget back first (`billing.budgets.list` on the billing account, docs/iam-permissions.md):
    it is tied only when the Budgets API lists, among the project's budgets of that display name, one with that id
-   tracking exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id.
+   tracking exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id,
+   with the code `BUDGET_READ_FAILED` and the error class when the read failed (often a missing `billing.budgets.list`),
+   or `BUDGET_NOT_VERIFIED` and the reason (`not_listed`, `other_id`, `not_owned`) when the Budgets API refused it.
    `false` skips the read and trusts every publisher on the topic. **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
    your IaC or delete it. The newest id replaces the recorded one (whether the plugin or a notification recorded it),
@@ -179,7 +181,10 @@ writes), opens a new one.
   are configured, nothing is delivered: the job counts the request `skipped` and keeps it pending (retried with the
   same growing delay, at most every 6 hours), so it is sent once a real channel is live. A failed mail or ITSM event
   is logged with its error code; the mail waits for the ticket unless gcp-core refuses the event as invalid
-  (`INVALID_REQUEST`), then it goes out without a ticket and only the event is retried. The mail and the ITSM event
+  (`INVALID_REQUEST`). That refusal is final: the mail goes out without a ticket, the request records the state
+  `notify_failed` with the reason (audit action `threshold_request.notify_failed`), the run reports it failed once,
+  and the event is never sent again for that version of the request (a requester update tries again); any other
+  failure is retried. The mail and the ITSM event
   (with or without a ticket key from the hook) are each sent once, even when the other one is retried. A request its
   requester changes while the job runs is not marked notified with the older amount: the new amount is sent on the
   next run.

@@ -9,6 +9,11 @@
  * gcp-core or ITSM in shadow mode), or no channel configured at all (no `finopsRecipients`, `itsm: false`), leaves the
  * request pending: it is counted `skipped` (not a failure of the run) and retried, so it is sent once a real channel
  * is configured.
+ *
+ * An ITSM event that gcp-core refuses as invalid (`INVALID_REQUEST`, issue #50) is refused for good: the request
+ * records the terminal `notify_failed` state with that reason and its audit row in one transaction, the run reports
+ * it failed once, and the event is never sent again for this version of the request (a requester update clears it).
+ * The mail does not wait for it and keeps its own retry. Any other failure is transient and retried.
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type {
@@ -17,10 +22,14 @@ import type {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { OutboxStore } from '../store/OutboxStore';
 import type { SpendStore } from '../store/SpendStore';
+import type { TransactionalWrites } from '../store/transactionalWrites';
 import { errorSummary } from '../util/errorSummary';
 
 export const SPEND_NOTIFY_JOB = 'spend-notify';
 const BATCH = 50;
+const ACTOR = `system:${SPEND_NOTIFY_JOB}`;
+/** gcp-core error codes that a retry can never clear: the ITSM event is refused for good. */
+const FINAL_ITSM_ERRORS: ReadonlySet<string> = new Set(['INVALID_REQUEST']);
 
 export interface RequestNotificationDeps {
   store: Pick<SpendStore, 'startJobRun' | 'finishJobRun'>;
@@ -30,6 +39,8 @@ export interface RequestNotificationDeps {
   >;
   notifications: NotificationProvider;
   itsm: GcpItsmHook;
+  /** A final refusal and its audit row are written in one transaction. */
+  writes: TransactionalWrites;
   /** `gcpSpendProtection.notifications`. */
   settings: { finopsRecipients: string[]; itsm: boolean };
   /** HTTPS link to the plugin page, from `app.baseUrl`; omitted when unknown. */
@@ -64,13 +75,19 @@ export async function runRequestNotifications(
       let ticketUrl = r.ticketUrl;
       let mailSent = r.mailSent;
       let itsmRecorded = r.itsmRecorded;
-      // ok: no channel failed; done: every configured channel delivered.
+      // ok: no channel failed in a way a retry can clear; done: every configured channel delivered, or refused for
+      // good (a final refusal is reported as a failure of this run, once).
       let ok = true;
+      let refusal: string | undefined;
       let mayMail = true;
       let done =
         deps.settings.itsm || deps.settings.finopsRecipients.length > 0;
       try {
-        if (deps.settings.itsm && !itsmRecorded) {
+        if (
+          deps.settings.itsm &&
+          !itsmRecorded &&
+          r.notifyFailedReason === null
+        ) {
           const t = await deps.itsm.recordEvent({
             plugin: 'gcp-spend-protection',
             action: 'threshold_request.create',
@@ -83,21 +100,26 @@ export async function runRequestNotifications(
               requestedCapMode: r.requestedCapMode,
             },
           });
+          const final =
+            t.status === 'failed' && FINAL_ITSM_ERRORS.has(t.error ?? '');
           if (t.status === 'failed') {
-            ok = false;
             deps.logger.warn(
               `${SPEND_NOTIFY_JOB}: ITSM event of request ${r.id} failed: ${
                 t.error ?? 'unknown'
-              }`,
+              }${final ? ' (refused for good, not retried)' : ''}`,
             );
           }
           if (t.status === 'recorded') itsmRecorded = true;
-          else done = false;
+          else if (final) refusal = t.error;
+          else {
+            done = false;
+            if (t.status === 'failed') ok = false;
+          }
           ticketKey = t.ticketKey ?? null;
           ticketUrl = t.ticketUrl ?? null;
-          // The mail waits for the ticket on a failure that a retry can clear; an event gcp-core refuses as invalid
-          // (INVALID_REQUEST) never gets one, so the mail goes out without it and only the event is retried.
-          mayMail = t.status !== 'failed' || t.error === 'INVALID_REQUEST';
+          // The mail waits for the ticket on a failure that a retry can clear; an event refused for good never gets
+          // one, so the mail goes out without it.
+          mayMail = t.status !== 'failed' || final;
         }
         if (mayMail && !mailSent && deps.settings.finopsRecipients.length > 0) {
           const ticket = ticketKey ? `\nTicket: ${ticketKey}` : '';
@@ -129,18 +151,41 @@ export async function runRequestNotifications(
         );
       }
       const complete = ok && done;
-      const recorded = await deps.outbox.recordRequestNotification(
-        r,
-        { notified: complete, mailSent, itsmRecorded, ticketKey, ticketUrl },
-        deps.now(),
-      );
+      const outcome = {
+        notified: complete,
+        mailSent,
+        itsmRecorded,
+        ticketKey,
+        ticketUrl,
+      };
+      const recorded = refusal
+        ? await deps.writes(async tx => {
+            const written = await tx.outbox.recordRequestNotification(
+              r,
+              { ...outcome, notifyFailedReason: refusal },
+              deps.now(),
+            );
+            if (written) {
+              await tx.audit.append({
+                actor: ACTOR,
+                action: 'threshold_request.notify_failed',
+                target: r.projectId,
+                reason: refusal,
+                dryRun: false,
+                details: { requestId: r.id, channel: 'itsm' },
+              });
+            }
+            return written;
+          })
+        : await deps.outbox.recordRequestNotification(r, outcome, deps.now());
       if (!recorded) {
         // Changed by its requester (or decided) during the run: the newer version is notified on the next run.
         deps.logger.info(
           `${SPEND_NOTIFY_JOB}: request ${r.id} changed during the run; its current version is notified next run`,
         );
         skipped++;
-      } else if (complete) notified++;
+      } else if (refusal) failed++;
+      else if (complete) notified++;
       else if (ok) skipped++;
       else failed++;
     }

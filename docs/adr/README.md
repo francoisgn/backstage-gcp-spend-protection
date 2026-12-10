@@ -7,7 +7,7 @@ or amended with a dated note at the end of the file.
 
 Every external fact cites an official source read on the date given in the ADR; what could not be verified is listed
 under "Open questions". The suite contract
-([SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md)) wins over these
+([SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/suite/SUITE.md)) wins over these
 ADRs; a deviation from the spec ([docs/spec/](../spec/gcp-spend-protection-spec.md)) is an ADR plus a `proposed` entry
 in [docs/DECISIONS.md](../DECISIONS.md).
 

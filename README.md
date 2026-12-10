@@ -85,7 +85,7 @@ provider. IAM: [docs/iam-permissions.md](docs/iam-permissions.md).
 ## Part of the suite
 
 One family of Backstage plugins on a shared foundation, `gcp-core`
-([suite contract](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md)):
+([suite contract](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/suite/SUITE.md)):
 
 | Plugin | Repository | Role |
 |---|---|---|

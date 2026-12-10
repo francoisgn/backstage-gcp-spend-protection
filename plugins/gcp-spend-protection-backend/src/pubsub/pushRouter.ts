@@ -30,6 +30,7 @@ import {
   parseBudgetNotification,
   projectIdFromBudgetDisplayName,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';
@@ -82,10 +83,18 @@ async function expectedAccount(
 }
 
 /**
+ * Why a budget read back is not tied: `not_listed` (the account holds no budget of the project with the plugin's
+ * display name), `other_id` (none of them has that id), `not_owned` (the one with that id does not track exactly the
+ * project).
+ */
+type BudgetRefusal = 'not_listed' | 'other_id' | 'not_owned';
+
+/**
  * The Budgets API's view of the project's budgets (gitops read-back): every budget of the account scoped to the
  * project with the plugin's display name. `name` is vouched for when one of them has that very name and tracks exactly
- * the project; `recorded` (the id the project holds now) is `listed` when it is still one of them. Any failure:
- * nothing is vouched for, and `recorded` counts as listed (a replaced id is never tied back on a failed read).
+ * the project; `recorded` (the id the project holds now) is `recordedListed` when it is still one of them. A failed
+ * read is told apart from a refusal (#46): only its suite error code is kept (`safeErrorSummary`), never its message,
+ * and nothing is vouched for (so a replaced id is never tied back on a failed read, #41).
  */
 async function readOnGoogle(
   deps: PushDeps,
@@ -93,36 +102,46 @@ async function readOnGoogle(
   account: string,
   name: string,
   recorded: string | null,
-): Promise<{ vouched: boolean; recordedListed: boolean }> {
-  if (!deps.budgets) return { vouched: true, recordedListed: true };
+): Promise<
+  | { ok: true; recordedListed: boolean }
+  | { ok: false; refused: BudgetRefusal }
+  | { ok: false; errorClass: string }
+> {
+  if (!deps.budgets) return { ok: true, recordedListed: true };
+  let projectNumber: string | undefined;
   try {
-    let projectNumber: string | undefined;
-    try {
-      projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
-    } catch {
-      projectNumber = undefined;
-    }
-    const listed = await deps.budgets.listByDisplayName(
+    projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
+  } catch {
+    projectNumber = undefined;
+  }
+  let listed;
+  try {
+    listed = await deps.budgets.listByDisplayName(
       account,
       budgetDisplayName(projectId),
       `projects/${projectId}`,
     );
-    return {
-      vouched: listed.some(
-        b =>
-          b.name === name &&
-          budgetIsOwnedBy(
-            b,
-            { billingAccountId: account, projectId, projectNumber },
-            { scopeListed: true },
-          ),
-      ),
-      recordedListed:
-        recorded !== null && listed.some(b => b.name === recorded),
-    };
-  } catch {
-    return { vouched: false, recordedListed: true };
+  } catch (e) {
+    return { ok: false, errorClass: safeErrorSummary(e).code };
   }
+  if (listed.length === 0) return { ok: false, refused: 'not_listed' };
+  const same = listed.filter(b => b.name === name);
+  if (same.length === 0) return { ok: false, refused: 'other_id' };
+  if (
+    !same.some(b =>
+      budgetIsOwnedBy(
+        b,
+        { billingAccountId: account, projectId, projectNumber },
+        { scopeListed: true },
+      ),
+    )
+  ) {
+    return { ok: false, refused: 'not_owned' };
+  }
+  return {
+    ok: true,
+    recordedListed: recorded !== null && listed.some(b => b.name === recorded),
+  };
 }
 
 /** gitops only: ties a budget the plugin does not know by id to its project through its display name. */
@@ -163,10 +182,30 @@ async function learnBudget(
   }
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
   const google = await readOnGoogle(deps, projectId, account, name, recorded);
-  if (!google.vouched) {
-    deps.logger.warn(
-      `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (or could not be read)`,
-    );
+  if (!google.ok) {
+    // Two codes (#46): a read failure (often a missing billing.budgets.list) is not a refused notification; a replaced
+    // id whose read-back fails is a read failure too, and is not tied back (#41).
+    if ('errorClass' in google) {
+      deps.logger.warn(
+        `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API could not be read (${google.errorClass}); check billing.budgets.list on the billing account`,
+        {
+          code: 'BUDGET_READ_FAILED',
+          budgetId: n.budgetId,
+          projectId,
+          errorClass: google.errorClass,
+        },
+      );
+    } else {
+      deps.logger.warn(
+        `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (${google.refused})`,
+        {
+          code: 'BUDGET_NOT_VERIFIED',
+          budgetId: n.budgetId,
+          projectId,
+          reason: google.refused,
+        },
+      );
+    }
     return undefined;
   }
   if (replaced && google.recordedListed) {

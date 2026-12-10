@@ -2,7 +2,7 @@
 
 Humans and coding agents follow the same path. The agents' rules are in [AGENTS.md](AGENTS.md) /
 [CLAUDE.md](CLAUDE.md); this file is the way in for everyone. The suite contract is
-[SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md).
+[SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/suite/SUITE.md).
 
 ## In short
 
