@@ -35,10 +35,17 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
   });
   afterAll(async () => drop?.());
 
-  const start = (opts: { email?: string; config?: object } = {}) =>
+  const start = (
+    opts: {
+      email?: string;
+      config?: object;
+      logger?: ReturnType<typeof mockServices.logger.mock>;
+    } = {},
+  ) =>
     startTestBackend({
       features: [
         gcpSpendProtectionPlugin,
+        ...(opts.logger ? [opts.logger.factory] : []),
         mockServices.database.factory({ knex }),
         mockServices.rootConfig.factory({ data: opts.config ?? {} }),
         catalogServiceMock.factory({ entities: [user(opts.email)] }),
@@ -75,6 +82,25 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       .set('authorization', 'Bearer mock-user-token');
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
+    const logger = mockServices.logger.mock();
+    const { server } = await start({ email: 'x-@example.com', logger });
+    for (let i = 0; i < 2; i++) {
+      const res = await request(server)
+        .get('/api/gcp-spend-protection/v1/projects')
+        .set('authorization', 'Bearer mock-user-token');
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHENTICATED');
+    }
+    const refused = logger.warn.mock.calls.filter(([message]) =>
+      String(message).includes(
+        "an e-mail outside the suite's e-mail format was ignored",
+      ),
+    );
+    expect(refused).toHaveLength(1);
+    expect(refused[0][1]).toMatchObject({ source: 'identity' });
   });
 
   it('does not expose the Pub/Sub endpoint unless it is enabled', async () => {
