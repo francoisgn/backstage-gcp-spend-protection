@@ -130,7 +130,12 @@ applies budgets. **Do**:
    lists the budget that replaced it (you deleted the duplicate). With `false` the plugin cannot see that: after
    deleting the duplicate, clear the project's record (operator reset, on the plugin's database:
    `UPDATE spend_project_policies SET budget_resource_name = NULL, budget_id = NULL WHERE project_id = '<project-id>'`)
-   and the next notification of the remaining budget is tied.
+   and the next notification of the remaining budget is tied. Without the read-back, a notification of the deleted
+   duplicate that Pub/Sub delivers late (a retry) is tied as well if it arrives first: wait for the subscription to
+   drain (no unacknowledged message) before the reset, or repeat the reset if the warning comes back. When you upgrade
+   a project that moved from `api` to `gitops` before this release, delete or import the budget the plugin created
+   before you upgrade: an id replaced before the upgrade that never sent a notification is not known as replaced, and
+   its next notification would take the record back.
 4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
    never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
    right beyond that repository.

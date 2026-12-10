@@ -689,7 +689,12 @@ describe('POST /v1/pubsub/budget', () => {
           expect((await send(app)).status).toBe(204);
           expect(deps.logger.warn).toHaveBeenCalledWith(
             expect.stringContaining('tf-budget-9'),
-            { code: 'BUDGET_READ_FAILED', budgetId: 'tf-budget-9', projectId: 'demo-project-002', errorClass },
+            {
+              code: 'BUDGET_READ_FAILED',
+              budgetId: 'tf-budget-9',
+              projectId: 'demo-project-002',
+              errorClass,
+            },
           );
           expect(deps.logger.warn).not.toHaveBeenCalledWith(
             expect.anything(),
