@@ -5,6 +5,12 @@
  * created again on a retry (the ITSM event is recorded as delivered on its own, with or without a ticket key), and a
  * mail already sent is never sent again.
  *
+ * Each version of a request gets one mail and one ITSM event (issue #42): a requester update sends both again with
+ * the new amount. The new event is `threshold_request.update` whenever an event was recorded for an earlier version,
+ * with or without a ticket key, and names the earlier ticket when there is one; the request keeps that key until the
+ * new event brings one, even when the update lands while the run is sending the earlier version. The mail names only
+ * the ticket of its own version.
+ *
  * A request is notified once every configured channel is done. A `skipped` answer (gcp-core `notifications.mode: log`,
  * gcp-core or ITSM in shadow mode), or no channel configured at all (no `finopsRecipients`, `itsm: false`), leaves the
  * request pending: it is counted `skipped` (not a failure of the run) and retried, so it is sent once a real channel
@@ -35,7 +41,9 @@ export interface RequestNotificationDeps {
   store: Pick<SpendStore, 'startJobRun' | 'finishJobRun'>;
   outbox: Pick<
     OutboxStore,
-    'pendingRequestNotifications' | 'recordRequestNotification'
+    | 'pendingRequestNotifications'
+    | 'recordRequestNotification'
+    | 'keepRequestEvent'
   >;
   notifications: NotificationProvider;
   itsm: GcpItsmHook;
@@ -71,8 +79,9 @@ export async function runRequestNotifications(
     let skipped = 0;
     let failed = 0;
     for (const r of pending) {
-      let ticketKey = r.ticketKey;
-      let ticketUrl = r.ticketUrl;
+      // The ticket of this version only: an earlier version's ticket is named by the update event, never by the mail.
+      let ticketKey = r.ticketIsCurrent ? r.ticketKey : null;
+      let ticketUrl = r.ticketIsCurrent ? r.ticketUrl : null;
       let mailSent = r.mailSent;
       let itsmRecorded = r.itsmRecorded;
       // ok: no channel failed in a way a retry can clear; done: every configured channel delivered, or refused for
@@ -80,6 +89,7 @@ export async function runRequestNotifications(
       let ok = true;
       let refusal: string | undefined;
       let mayMail = true;
+      let newTicket = false;
       let done =
         deps.settings.itsm || deps.settings.finopsRecipients.length > 0;
       try {
@@ -88,16 +98,29 @@ export async function runRequestNotifications(
           !itsmRecorded &&
           r.notifyFailedReason === null
         ) {
+          // An event already recorded for an earlier version (a requester update), with or without a ticket key: this
+          // version gets its own event, an update, which names that version's ticket when there is one.
+          const isUpdate = r.earlierEventRecorded;
+          const previous = isUpdate ? r.ticketKey : null;
+          let note = '';
+          if (isUpdate) {
+            note = previous
+              ? ` (updated; previous ticket ${previous})`
+              : ' (updated)';
+          }
           const t = await deps.itsm.recordEvent({
             plugin: 'gcp-spend-protection',
-            action: 'threshold_request.create',
+            action: isUpdate
+              ? 'threshold_request.update'
+              : 'threshold_request.create',
             actorEmail: r.requesterEmail,
             projectId: r.projectId,
-            summary: `Budget exception request for ${r.projectId}: ${r.requestedThreshold}`,
+            summary: `Budget exception request for ${r.projectId}: ${r.requestedThreshold}${note}`,
             details: {
               requestId: r.id,
               requestedThreshold: r.requestedThreshold,
               requestedCapMode: r.requestedCapMode,
+              ...(previous ? { previousTicketKey: previous } : {}),
             },
           });
           const final =
@@ -115,8 +138,11 @@ export async function runRequestNotifications(
             done = false;
             if (t.status === 'failed') ok = false;
           }
-          ticketKey = t.ticketKey ?? null;
-          ticketUrl = t.ticketUrl ?? null;
+          if (t.ticketKey) {
+            ticketKey = t.ticketKey;
+            ticketUrl = t.ticketUrl ?? null;
+            newTicket = true;
+          }
           // The mail waits for the ticket on a failure that a retry can clear; an event refused for good never gets
           // one, so the mail goes out without it.
           mayMail = t.status !== 'failed' || final;
@@ -155,8 +181,7 @@ export async function runRequestNotifications(
         notified: complete,
         mailSent,
         itsmRecorded,
-        ticketKey,
-        ticketUrl,
+        ...(newTicket ? { ticketKey, ticketUrl } : {}),
       };
       const recorded = refusal
         ? await deps.writes(async tx => {
@@ -179,7 +204,16 @@ export async function runRequestNotifications(
           })
         : await deps.outbox.recordRequestNotification(r, outcome, deps.now());
       if (!recorded) {
-        // Changed by its requester (or decided) during the run: the newer version is notified on the next run.
+        // Changed by its requester (or decided) during the run: the newer version is notified on the next run. An event
+        // recorded in this run is still kept on the request, with its ticket if any, so the ticket is not orphaned and
+        // the next version's event is an update that names it.
+        if (itsmRecorded && !r.itsmRecorded) {
+          await deps.outbox.keepRequestEvent(
+            r.id,
+            r.createdAt,
+            newTicket && ticketKey ? { key: ticketKey, url: ticketUrl } : null,
+          );
+        }
         deps.logger.info(
           `${SPEND_NOTIFY_JOB}: request ${r.id} changed during the run; its current version is notified next run`,
         );

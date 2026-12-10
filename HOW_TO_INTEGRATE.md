@@ -179,10 +179,14 @@ writes), opens a new one.
   (`INVALID_REQUEST`). That refusal is final: the mail goes out without a ticket, the request records the state
   `notify_failed` with the reason (audit action `threshold_request.notify_failed`), the run reports it failed once,
   and the event is never sent again for that version of the request (a requester update tries again); any other
-  failure is retried. The mail and the ITSM event
-  (with or without a ticket key from the hook) are each sent once, even when the other one is retried. A request its
-  requester changes while the job runs is not marked notified with the older amount: the new amount is sent on the
-  next run.
+  failure is retried. The mail and the ITSM event (with or without a ticket key from the hook) are each sent once per
+  version of the request, even when the other one is retried. When its requester changes a pending request, the mail
+  and the ITSM event go out again with the new amount: once an event was recorded for an earlier version (with or
+  without a ticket key from the hook), the new event has the action `threshold_request.update` and names the earlier
+  ticket when there is one (`details.previousTicketKey`), and the request keeps the earlier ticket key until the new
+  event brings one. The mail names only the ticket of its own version, never the earlier one. A request its requester
+  changes while the job runs is not marked notified with the older amount: the new amount is sent on the next run,
+  and an event already recorded for the older amount (and its ticket) is kept on the request.
 - The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
   top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
   where the environment allows it, with its impact warning and confirmation).

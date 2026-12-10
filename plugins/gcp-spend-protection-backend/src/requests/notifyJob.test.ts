@@ -396,6 +396,219 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     ]);
   });
 
+  const update = (threshold: number, min: number) =>
+    store.createThresholdRequest({
+      projectId: 'demo-project-001',
+      requesterEmail: 'owner@example.com',
+      requestedThreshold: threshold,
+      requestedCapMode: 'SOFT',
+      requestedMarginPct: null,
+      justification: 'launch month, revised',
+      createdAt: at(min),
+    });
+
+  it('C: a requester update after the ITSM event sends a new event with the new amount, naming the earlier ticket', async () => {
+    const { id } = await request();
+    const { base, notifications, itsm } = deps();
+    expect(await runRequestNotifications(base)).toMatchObject({ notified: 1 });
+    await update(20000, 10);
+    expect(
+      await runRequestNotifications({ ...base, now: () => at(11) }),
+    ).toMatchObject({ notified: 1, failed: 0 });
+    expect(itsm.events).toEqual([
+      expect.objectContaining({
+        action: 'threshold_request.create',
+        details: expect.objectContaining({ requestedThreshold: 9000 }),
+      }),
+      expect.objectContaining({
+        action: 'threshold_request.update',
+        summary: expect.stringContaining('20000'),
+        details: expect.objectContaining({
+          requestId: id,
+          requestedThreshold: 20000,
+          previousTicketKey: 'SIM-1',
+        }),
+      }),
+    ]);
+    // The mail and the ITSM event announce the same amount, and the mail names the ticket of that version.
+    expect(notifications.outbox.map(m => m.text)).toEqual([
+      expect.stringContaining('9000'),
+      expect.stringMatching(/20000[\s\S]*Ticket: SIM-2/),
+    ]);
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.itsm_ticket_key).toBe('SIM-2');
+    // One event per version: nothing more on later runs.
+    await runRequestNotifications({ ...base, now: () => at(600) });
+    expect(itsm.events).toHaveLength(2);
+    expect(notifications.outbox).toHaveLength(2);
+  });
+
+  it('C: when the new event brings no ticket key, the earlier one is kept on the request', async () => {
+    const { id } = await request();
+    const { base, itsm } = deps();
+    await runRequestNotifications(base);
+    await update(20000, 10);
+    const record = itsm.recordEvent.bind(itsm);
+    itsm.recordEvent = async e => {
+      await record(e);
+      return { status: 'recorded' }; // a webhook hook without a key
+    };
+    await runRequestNotifications({ ...base, now: () => at(11) });
+    expect(itsm.events).toHaveLength(2);
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.itsm_ticket_key).toBe('SIM-1');
+    expect(row.notified_at).not.toBeNull();
+  });
+
+  it('D: an update during the run keeps the ticket key of the first event, and the next version gets one event that names it', async () => {
+    const { id } = await request();
+    const { base, notifications, itsm } = deps();
+    const record = itsm.recordEvent.bind(itsm);
+    let changeOnce = true;
+    itsm.recordEvent = async e => {
+      const t = await record(e);
+      if (changeOnce) {
+        changeOnce = false;
+        await update(20000, 0.5);
+      }
+      return t;
+    };
+    expect(await runRequestNotifications(base)).toMatchObject({
+      notified: 0,
+      failed: 0,
+    });
+    const [during] = await knex('spend_threshold_requests').where({ id });
+    expect(during.itsm_ticket_key).toBe('SIM-1');
+    expect(during.notified_at).toBeNull();
+    expect(
+      await runRequestNotifications({ ...base, now: () => at(2) }),
+    ).toMatchObject({ notified: 1 });
+    expect(itsm.events).toEqual([
+      expect.objectContaining({
+        details: expect.objectContaining({ requestedThreshold: 9000 }),
+      }),
+      expect.objectContaining({
+        action: 'threshold_request.update',
+        details: expect.objectContaining({
+          requestedThreshold: 20000,
+          previousTicketKey: 'SIM-1',
+        }),
+      }),
+    ]);
+    expect(notifications.outbox.at(-1)!.text).toMatch(
+      /20000[\s\S]*Ticket: SIM-2/,
+    );
+    await runRequestNotifications({ ...base, now: () => at(600) });
+    expect(itsm.events).toHaveLength(2);
+  });
+
+  /** A webhook-style hook (gcp-core webhook ITSM): records the event and answers without a ticket key. */
+  const keyless = (itsm: ReturnType<typeof createSimulatedItsmHook>) => {
+    const record = itsm.recordEvent.bind(itsm);
+    itsm.recordEvent = async e => {
+      await record(e);
+      return { status: 'recorded' };
+    };
+  };
+
+  it('C: with a hook that records without a ticket key, a requester update still sends threshold_request.update (one create, then one update)', async () => {
+    const { id } = await request();
+    const { base, itsm } = deps();
+    keyless(itsm);
+    expect(await runRequestNotifications(base)).toMatchObject({ notified: 1 });
+    await update(20000, 10);
+    expect(
+      await runRequestNotifications({ ...base, now: () => at(11) }),
+    ).toMatchObject({ notified: 1, failed: 0 });
+    await runRequestNotifications({ ...base, now: () => at(600) });
+    expect(itsm.events.map(e => e.action)).toEqual([
+      'threshold_request.create',
+      'threshold_request.update',
+    ]);
+    expect(itsm.events[1]).toMatchObject({
+      summary: expect.stringContaining('20000 (updated)'),
+      details: expect.objectContaining({
+        requestId: id,
+        requestedThreshold: 20000,
+      }),
+    });
+    expect(itsm.events[1].details).not.toHaveProperty('previousTicketKey');
+  });
+
+  it('D: with a hook that records without a ticket key, an update during the run still makes the next event an update', async () => {
+    await request();
+    const { base, itsm } = deps();
+    keyless(itsm);
+    const record = itsm.recordEvent.bind(itsm);
+    let changeOnce = true;
+    itsm.recordEvent = async e => {
+      const t = await record(e);
+      if (changeOnce) {
+        changeOnce = false;
+        await update(20000, 0.5);
+      }
+      return t;
+    };
+    await runRequestNotifications(base);
+    await runRequestNotifications({ ...base, now: () => at(2) });
+    await runRequestNotifications({ ...base, now: () => at(600) });
+    expect(itsm.events.map(e => e.action)).toEqual([
+      'threshold_request.create',
+      'threshold_request.update',
+    ]);
+  });
+
+  it.each([
+    [
+      'refused as invalid (INVALID_REQUEST)',
+      { status: 'failed', error: 'INVALID_REQUEST' },
+    ],
+    ['skipped (ITSM in shadow)', { status: 'skipped' }],
+  ] as const)(
+    "C: when the update event is %s, the mail of the new amount does not name the earlier version's ticket",
+    async (_c, answer) => {
+      await request();
+      const { base, notifications, itsm } = deps();
+      await runRequestNotifications(base);
+      await update(20000, 10);
+      itsm.recordEvent = async () => answer;
+      await runRequestNotifications({ ...base, now: () => at(11) });
+      expect(notifications.outbox).toHaveLength(2);
+      expect(notifications.outbox[1].text).toContain('20000');
+      expect(notifications.outbox[1].text).not.toContain('SIM-1');
+    },
+  );
+
+  it('C: a mail retried in a later run names the ticket of its own version only', async () => {
+    await request();
+    const { base, notifications, itsm } = deps();
+    await runRequestNotifications(base); // SIM-1 for 9000
+    await update(20000, 10);
+    const send = notifications.send.bind(notifications);
+    let down = true;
+    notifications.send = async m =>
+      down
+        ? { status: 'failed', provider: 'simulated', error: 'UNAVAILABLE' }
+        : send(m);
+    await runRequestNotifications({ ...base, now: () => at(11) }); // SIM-2 for 20000, mail fails
+    down = false;
+    await runRequestNotifications({ ...base, now: () => at(600) });
+    expect(notifications.outbox.at(-1)!.text).toMatch(
+      /20000[\s\S]*Ticket: SIM-2/,
+    );
+
+    // Same with a keyless hook: the version's event has no ticket, so the retried mail names none.
+    await update(30000, 700);
+    keyless(itsm);
+    down = true;
+    await runRequestNotifications({ ...base, now: () => at(701) });
+    down = false;
+    await runRequestNotifications({ ...base, now: () => at(1400) });
+    const last = notifications.outbox.at(-1)!.text;
+    expect(last).toContain('30000');
+    expect(last).not.toContain('Ticket:');
+  });
+
   it('without a recipient nor ITSM nothing can be sent: skipped, kept pending for when one is configured', async () => {
     const { id } = await request();
     const { base, notifications } = deps({
