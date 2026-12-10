@@ -354,14 +354,32 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
       });
     });
 
+    /**
+     * Rolls migrations back one at a time until `request_itsm_versions` is the one undone, whatever later migrations
+     * exist (a later one would otherwise be the one `migrate.down()` undoes).
+     */
+    const downThroughItsmVersions = async (config: {
+      directory: string;
+      tableName: string;
+    }) => {
+      for (;;) {
+        const [, undone] = await knex.migrate.down(config);
+        if (undone.length === 0) {
+          throw new Error('request_itsm_versions was never applied');
+        }
+        if (undone.some((m: string) => m.includes('request_itsm_versions'))) {
+          return;
+        }
+      }
+    };
+
     it('a row that got its ticket before itsm_recorded_at existed still reads as recorded after the migration (#42)', async () => {
       const directory = resolvePackagePath(
         '@gcp-backstage/backstage-plugin-gcp-spend-protection-backend',
         'migrations',
       );
       const config = { directory, tableName: 'spend_knex_migrations' };
-      const [, last] = await knex.migrate.down(config);
-      expect(last).toEqual([expect.stringContaining('request_itsm_versions')]);
+      await downThroughItsmVersions(config);
       const [{ id }] = await knex('spend_threshold_requests')
         .insert({
           project_id: 'demo-project-004',
@@ -419,7 +437,7 @@ describeWithPostgres('OutboxStore on PostgreSQL 16', () => {
         requestedThreshold: 20000,
         createdAt: later(5),
       });
-      await knex.migrate.down(config);
+      await downThroughItsmVersions(config);
       await knex.migrate.latest(config);
       expect(await mine(later(6))).toMatchObject({
         requestedThreshold: 20000,
