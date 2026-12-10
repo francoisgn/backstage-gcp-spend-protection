@@ -32,24 +32,29 @@ Where they surface and how they are fixed (ADR 0004, `docs/adr/0004-dependency-a
 | Other npm production packages | The same weekly Trivy scan, and Dependabot security updates. | The weekly grouped Dependabot PR (minor and patch), a major one by one, a security PR at once. |
 | GitHub Actions | Dependabot (weekly, grouped); the Semgrep rules `p/github-actions`. | The Dependabot PR; actions stay pinned by SHA. |
 
-**Known gap: development-only `@backstage/*` dependencies are scanned by no channel.** `@backstage/cli` and the other
+**Known gap: development-only `@backstage/*` dependencies are scanned only by the release audit.** `@backstage/cli` and the other
 `@backstage/*` build, lint and test packages are `devDependencies`. Trivy "suppresses dependencies for development and
 testing" (it reads 164 of the 1820 entries of `yarn.lock`, the production closure of the workspaces' `dependencies`),
-the audit uses `--environment production`, and Dependabot ignores `@backstage/*`. A vulnerability in a development-only
-`@backstage/*` package reaches nobody until a `versions:bump` happens to move it. These packages are not shipped to
+and Dependabot ignores `@backstage/*`; since 2026-12-09 the full-mode audit covers development dependencies (suite
+rule G5), so a vulnerability in a development-only `@backstage/*` package surfaces at the next release check, not
+weekly. These packages are not shipped to
 adopters, but they run in this repository's CI and on contributors' machines. Other development dependencies (`jest`,
 `jsdom` and the like) are outside this gap: Dependabot covers them, version and security updates. Closing the gap is a decision (for example Trivy `--include-dev-deps`, which would also
 report build-tool advisories no PR can clear), not part of this policy yet.
 
 - The weekly scan is the one regular CVE check.
-- Before a release, `bash scripts/local-check.sh` in full mode runs `yarn npm audit` (production, every workspace,
-  transitive, HIGH and above) as a second opinion. If the registry cannot be reached the step ends INCOMPLETE, never OK.
+- Before a release, `bash scripts/local-check.sh` in full mode runs `yarn npm audit` (every workspace, transitive,
+  development dependencies included, LOW and above: suite rule G5 as amended on 2026-12-09) as a second opinion. If the registry cannot be reached the step ends INCOMPLETE, never OK.
 - A finding is tracked in a `type: security` issue that gives the advisory id and the package only, no exploitation
   detail. An advisory is ignored only by id, in the scanner's ignore file, with the reason and a review date.
 - Current exception (2026-12-07): the full-mode audit ignores, by id, the node-tar advisories fixed only in tar 8,
   which Backstage's URL reader cannot use yet (`scripts/yarn-audit.sh`, tar held on ^7.5.24 by the root
   `resolutions`), removed when Backstage moves to tar 8. Risk accepted by the operator, suite rule G5
   (`docs/DECISIONS.md` › `deps.audit`, gcp-core `deps.audit`).
+- Dated G5 exceptions (2026-12-09): the advisories with no fixed version inside the range their dependents declare
+  (`elliptic`, `glob`, `minimatch` 9 and 10, `uuid`, the `@octokit/*` packages of `@octokit/rest` 19, `i18next` 22),
+  ignored by id in `scripts/yarn-audit.sh`, each with its reason in `docs/DECISIONS.md` › `deps.audit`, re-checked
+  at each Backstage bump.
 
 ## Scope
 

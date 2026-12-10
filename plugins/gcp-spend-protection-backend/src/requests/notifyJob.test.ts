@@ -7,6 +7,7 @@ import { Knex } from 'knex';
 import { applyMigrations } from '../store/migrations';
 import { createOutboxStore, OutboxStore } from '../store/OutboxStore';
 import { createSpendStore, SpendStore } from '../store/SpendStore';
+import { createTransactionalWrites } from '../store/transactionalWrites';
 import {
   createTestDatabase,
   describeWithPostgres,
@@ -30,6 +31,7 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
   afterAll(async () => drop?.());
   beforeEach(async () => {
     await knex('spend_threshold_requests').del();
+    await knex('spend_audit_log').del();
   });
 
   const request = () =>
@@ -56,6 +58,7 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
         outbox,
         notifications,
         itsm,
+        writes: createTransactionalWrites(knex),
         settings: { finopsRecipients: ['finops@example.com'], itsm: true },
         link: 'https://backstage.example.com/gcp-spend',
         logger: mockServices.logger.mock(),
@@ -133,20 +136,30 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     const [row] = await knex('spend_threshold_requests').where({ id });
     expect(row.notified_at).toBeNull();
     expect(row.notification_attempts).toBe(1);
+    expect(row.notify_failed_at).toBeNull(); // transient: not a final refusal
     down = false;
     await runRequestNotifications({ ...base, now: () => at(30) });
     expect(notifications.outbox).toHaveLength(1);
     expect(notifications.outbox[0].text).toContain('SIM-1');
   });
 
-  it('an ITSM event refused as invalid (INVALID_REQUEST, never accepted on a retry) does not hold the mail back: sent once, logged, the event retried', async () => {
+  const refusingItsm = (itsm: ReturnType<typeof createSimulatedItsmHook>) => {
+    const record = itsm.recordEvent.bind(itsm);
+    const state = { refuse: true, calls: 0 };
+    itsm.recordEvent = async e => {
+      state.calls++;
+      return state.refuse
+        ? { status: 'failed', error: 'INVALID_REQUEST' }
+        : record(e);
+    };
+    return state;
+  };
+
+  it('an ITSM event refused as invalid (INVALID_REQUEST) is final: the mail goes out once without a ticket, the refusal is recorded and audited once, and the event is never retried', async () => {
     const { id } = await request();
     const logger = mockServices.logger.mock();
     const { base, notifications, itsm } = deps({ logger });
-    const record = itsm.recordEvent.bind(itsm);
-    let refused = true;
-    itsm.recordEvent = async e =>
-      refused ? { status: 'failed', error: 'INVALID_REQUEST' } : record(e);
+    const hook = refusingItsm(itsm);
     expect(await runRequestNotifications(base)).toMatchObject({
       status: 'failed',
       notified: 0,
@@ -160,13 +173,79 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
       ),
     );
     const [row] = await knex('spend_threshold_requests').where({ id });
-    expect(row.notified_at).toBeNull();
-    refused = false;
+    expect(row).toMatchObject({ notify_failed_reason: 'INVALID_REQUEST' });
+    expect(row.notify_failed_at).not.toBeNull();
+    expect(row.itsm_recorded_at).toBeNull();
+    // Even a hook that would now accept it is not called again: the refusal is permanent.
+    hook.refuse = false;
+    for (const min of [30, 400, 2000]) {
+      expect(
+        await runRequestNotifications({ ...base, now: () => at(min) }),
+      ).toMatchObject({ status: 'succeeded', notified: 0, failed: 0 });
+    }
+    expect(hook.calls).toBe(1);
+    expect(itsm.events).toEqual([]);
+    expect(notifications.outbox).toHaveLength(1);
+    const audit = await knex('spend_audit_log').where({
+      action: 'threshold_request.notify_failed',
+    });
+    expect(audit).toEqual([
+      expect.objectContaining({
+        actor: `system:${SPEND_NOTIFY_JOB}`,
+        target: 'demo-project-001',
+        reason: 'INVALID_REQUEST',
+      }),
+    ]);
+  });
+
+  it('after an ITSM refusal, a mail that failed is still retried (only the refused event stops)', async () => {
+    const { id } = await request();
+    const { base, notifications, itsm } = deps();
+    const hook = refusingItsm(itsm);
+    const send = notifications.send.bind(notifications);
+    let down = true;
+    notifications.send = async m =>
+      down
+        ? { status: 'failed', provider: 'simulated', error: 'UNAVAILABLE' }
+        : send(m);
+    expect(await runRequestNotifications(base)).toMatchObject({ failed: 1 });
+    expect(notifications.outbox).toEqual([]);
+    down = false;
     expect(
       await runRequestNotifications({ ...base, now: () => at(30) }),
-    ).toMatchObject({ notified: 1 });
-    expect(itsm.events).toHaveLength(1);
+    ).toMatchObject({ status: 'succeeded', notified: 1, failed: 0 });
     expect(notifications.outbox).toHaveLength(1);
+    expect(hook.calls).toBe(1);
+    const [row] = await knex('spend_threshold_requests').where({ id });
+    expect(row.notified_at).not.toBeNull();
+    expect(row.notify_failed_reason).toBe('INVALID_REQUEST');
+    expect(
+      await knex('spend_audit_log')
+        .where({ action: 'threshold_request.notify_failed' })
+        .count({ n: '*' }),
+    ).toEqual([{ n: '1' }]);
+  });
+
+  it('a requester update clears the refusal: the new version gets its own ITSM attempt', async () => {
+    const { id } = await request();
+    const { base, itsm } = deps();
+    const hook = refusingItsm(itsm);
+    await runRequestNotifications(base);
+    await store.createThresholdRequest({
+      projectId: 'demo-project-001',
+      requesterEmail: 'owner@example.com',
+      requestedThreshold: 20000,
+      requestedCapMode: 'SOFT',
+      requestedMarginPct: null,
+      justification: 'launch month, revised',
+      createdAt: at(10),
+    });
+    const [updated] = await knex('spend_threshold_requests').where({ id });
+    expect(updated.notify_failed_at).toBeNull();
+    expect(updated.notify_failed_reason).toBeNull();
+    hook.refuse = false;
+    await runRequestNotifications({ ...base, now: () => at(11) });
+    expect(hook.calls).toBe(2);
   });
 
   it('a failed mail is logged with its code, never its text', async () => {

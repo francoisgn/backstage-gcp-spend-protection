@@ -14,7 +14,9 @@ Backstage packages move together and must match the release pinned in `backstage
 - Other npm packages: the weekly grouped Dependabot PR (minor and patch), majors one by one, security PRs at once.
 - A new dependency is an operator confirmation (ESSENTIALS.md) and is named in the PR.
 - `.yarnrc.yml` keeps a 7-day minimal age gate on new versions (`npmMinimalAgeGate`).
-- Before a release, `bash scripts/local-check.sh` in full mode runs `yarn npm audit` (production, HIGH and above).
+- Before a release, `bash scripts/local-check.sh` in full mode runs `yarn npm audit` (development dependencies included,
+  LOW and above, minus the dated exceptions of `scripts/yarn-audit.sh`; suite rule G5 as amended on 2026-12-09,
+  `docs/DECISIONS.md` › `deps.audit`).
 
 ## Consequences
 

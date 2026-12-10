@@ -53,6 +53,11 @@ export interface PendingRequestNotification {
   mailSent: boolean;
   /** The ITSM event of this version was recorded (with or without a ticket key): never recorded again. */
   itsmRecorded: boolean;
+  /**
+   * Why the notification failed for good (`notify_failed`), e.g. `INVALID_REQUEST` when gcp-core refused the ITSM
+   * event as invalid: that event is never sent again for this version of the request. Null otherwise.
+   */
+  notifyFailedReason: string | null;
 }
 
 export interface OutboxStore {
@@ -99,6 +104,8 @@ export interface OutboxStore {
       mailSent?: boolean;
       /** The ITSM event was recorded (recorded even when another channel is retried). */
       itsmRecorded?: boolean;
+      /** The ITSM event was refused for good (terminal `notify_failed`, with this reason): never sent again. */
+      notifyFailedReason?: string;
       ticketKey?: string | null;
       ticketUrl?: string | null;
     },
@@ -248,6 +255,7 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         // A requester update clears it and keeps the ticket key: the key alone no longer means "recorded".
         itsmRecorded:
           r.itsm_recorded_at !== null && r.itsm_recorded_at !== undefined,
+        notifyFailedReason: r.notify_failed_reason ?? null,
       }));
     },
     async recordRequestNotification(request, outcome, now) {
@@ -260,6 +268,10 @@ export function createOutboxStore(knex: Knex): OutboxStore {
       }
       if (outcome.mailSent) patch.mail_sent_at = now;
       if (outcome.itsmRecorded) patch.itsm_recorded_at = now;
+      if (outcome.notifyFailedReason) {
+        patch.notify_failed_at = now;
+        patch.notify_failed_reason = outcome.notifyFailedReason;
+      }
       if (outcome.notified) {
         patch.notified_at = now;
       } else {

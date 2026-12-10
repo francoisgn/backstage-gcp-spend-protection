@@ -18,7 +18,7 @@ Skills: `/intent`, `/lot-start`, `/lot-finish`, `/local-check`, `/review-round`,
 ## The project
 Apache-2.0 Backstage plugin for self-service FinOps budgets, pacing and fast-growth alerts, and reversible spend caps
 on Google Cloud projects, part of the GCP plugin suite for Backstage
-([SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md)). Four packages
+([SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/suite/SUITE.md)). Four packages
 (ADR 0001, yarn workspace `plugins/*`): `plugins/gcp-spend-protection` (frontend, new frontend system),
 `plugins/gcp-spend-protection-backend` (New Backend System, PostgreSQL), `plugins/gcp-spend-protection-common`
 (isomorphic contracts and pure engines) and `plugins/gcp-spend-protection-node` (enforcement and notification
