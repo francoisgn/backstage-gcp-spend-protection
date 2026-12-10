@@ -29,6 +29,7 @@ import {
   parseBudgetNotification,
   projectIdFromBudgetDisplayName,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';
@@ -81,40 +82,55 @@ async function expectedAccount(
 }
 
 /**
- * Whether the Budgets API holds `name` as the project's budget: the budget of the account scoped to the project with
- * the plugin's display name has that very name and tracks exactly the project. Any failure answers false.
+ * Why a budget read back is not tied: `not_listed` (the account holds no budget of the project with the plugin's
+ * display name), `other_id` (it has another id), `not_owned` (it does not track exactly the project).
  */
-async function budgetIsOnGoogle(
+type BudgetRefusal = 'not_listed' | 'other_id' | 'not_owned';
+
+/**
+ * Whether the Budgets API holds `name` as the project's budget: the budget of the account scoped to the project with
+ * the plugin's display name has that very name and tracks exactly the project. A failed read is told apart from a
+ * refusal (#46): only its suite error code is kept (`safeErrorSummary`), never its message.
+ */
+async function verifyOnGoogle(
   deps: PushDeps,
   projectId: string,
   account: string,
   name: string,
-): Promise<boolean> {
-  if (!deps.budgets) return true;
+): Promise<
+  | { ok: true }
+  | { ok: false; refused: BudgetRefusal }
+  | { ok: false; errorClass: string }
+> {
+  if (!deps.budgets) return { ok: true };
+  let projectNumber: string | undefined;
   try {
-    let projectNumber: string | undefined;
-    try {
-      projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
-    } catch {
-      projectNumber = undefined;
-    }
-    const listed = await deps.budgets.findByDisplayName(
+    projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
+  } catch {
+    projectNumber = undefined;
+  }
+  let listed;
+  try {
+    listed = await deps.budgets.findByDisplayName(
       account,
       budgetDisplayName(projectId),
       `projects/${projectId}`,
     );
-    return (
-      !!listed &&
-      listed.name === name &&
-      budgetIsOwnedBy(
-        listed,
-        { billingAccountId: account, projectId, projectNumber },
-        { scopeListed: true },
-      )
-    );
-  } catch {
-    return false;
+  } catch (e) {
+    return { ok: false, errorClass: safeErrorSummary(e).code };
   }
+  if (!listed) return { ok: false, refused: 'not_listed' };
+  if (listed.name !== name) return { ok: false, refused: 'other_id' };
+  if (
+    !budgetIsOwnedBy(
+      listed,
+      { billingAccountId: account, projectId, projectNumber },
+      { scopeListed: true },
+    )
+  ) {
+    return { ok: false, refused: 'not_owned' };
+  }
+  return { ok: true };
 }
 
 /** gitops only: ties a budget the plugin does not know by id to its project through its display name. */
@@ -149,10 +165,30 @@ async function learnBudget(
     return undefined;
   }
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
-  if (!(await budgetIsOnGoogle(deps, projectId, account, name))) {
-    deps.logger.warn(
-      `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (or could not be read)`,
-    );
+  const verdict = await verifyOnGoogle(deps, projectId, account, name);
+  if (!verdict.ok) {
+    // Two codes (#46): a read failure (often a missing billing.budgets.list) is not a refused notification.
+    if ('errorClass' in verdict) {
+      deps.logger.warn(
+        `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API could not be read (${verdict.errorClass}); check billing.budgets.list on the billing account`,
+        {
+          code: 'BUDGET_READ_FAILED',
+          budgetId: n.budgetId,
+          projectId,
+          errorClass: verdict.errorClass,
+        },
+      );
+    } else {
+      deps.logger.warn(
+        `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (${verdict.refused})`,
+        {
+          code: 'BUDGET_NOT_VERIFIED',
+          budgetId: n.budgetId,
+          projectId,
+          reason: verdict.refused,
+        },
+      );
+    }
     return undefined;
   }
   const set = await deps.store.setBudgetResource(
