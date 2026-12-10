@@ -121,16 +121,26 @@ applies budgets. **Do**:
    the billing account gcp-core reports for the project. With neither, nothing is tied (the notifications are
    stored without an alert): set `billingAccountId` in gitops mode. With `pubsub.verifyBudget: true` (the default)
    the plugin also reads the budget back first (`billing.budgets.list` on the billing account, docs/iam-permissions.md):
-   it is tied only when the Budgets API shows the project's budget of that display name with that id, tracking
-   exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id, with
-   the code `BUDGET_READ_FAILED` and the error class when the read failed (often a missing `billing.budgets.list`), or
-   `BUDGET_NOT_VERIFIED` and the reason (`not_listed`, `other_id`, `not_owned`) when the Budgets API refused it.
+   it is tied only when the Budgets API lists, among the project's budgets of that display name, one with that id
+   tracking exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id,
+   with the code `BUDGET_READ_FAILED` and the error class when the read failed (often a missing `billing.budgets.list`),
+   or `BUDGET_NOT_VERIFIED` and the reason (`not_listed`, `other_id`, `not_owned`) when the Budgets API refused it.
    `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API
    is simulated and empty, so `true` ties no budget: try notifications there with `false`, never in production.
    **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
-   your IaC or delete it. The newest id replaces the recorded one, and an id once replaced is never tied again (it is
-   named in a backend warning).
+   your IaC or delete it. The newest id replaces the recorded one (whether the plugin or a notification recorded it),
+   and an id once replaced is not tied again while the budget that replaced it stands (it is named in a backend
+   warning). With `pubsub.verifyBudget: true`, it is tied back on its next notification once the Budgets API no longer
+   lists the budget that replaced it (you deleted the duplicate). With `false` the plugin cannot see that: after
+   deleting the duplicate, clear the project's record (operator reset, on the plugin's database:
+   `UPDATE spend_project_policies SET budget_resource_name = NULL, budget_id = NULL WHERE project_id = '<project-id>'`)
+   and the next notification of the remaining budget is tied. Without the read-back, a notification of the deleted
+   duplicate that Pub/Sub delivers late (a retry) is tied as well if it arrives first: wait for the subscription to
+   drain (no unacknowledged message) before the reset, or repeat the reset if the warning comes back. When you upgrade
+   a project that moved from `api` to `gitops` before this release, delete or import the budget the plugin created
+   before you upgrade: an id replaced before the upgrade that never sent a notification is not known as replaced, and
+   its next notification would take the record back.
 4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
    never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
    right beyond that repository.
