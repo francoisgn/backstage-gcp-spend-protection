@@ -2,6 +2,7 @@ import { mockServices } from '@backstage/backend-test-utils';
 import express from 'express';
 import request from 'supertest';
 import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createSimulatedBudgetsClient } from '../budgets/budgetsClient';
 import { createPushRouter, PushDeps } from './pushRouter';
 
@@ -384,10 +385,12 @@ describe('POST /v1/pubsub/budget', () => {
       it.each([
         [
           'the Budgets API holds no budget of that id',
+          'not_listed',
           [] as CloudBillingBudget[],
         ],
         [
           "the project's budget of that display name has another id",
+          'other_id',
           [
             other({
               name: 'billingAccounts/000000-000000-000000/budgets/real-1',
@@ -396,6 +399,7 @@ describe('POST /v1/pubsub/budget', () => {
         ],
         [
           'the budget of that id tracks more than the project',
+          'not_owned',
           [
             other({
               budgetFilter: {
@@ -408,8 +412,8 @@ describe('POST /v1/pubsub/budget', () => {
           ],
         ],
       ])(
-        'stores without alert and ties nothing when %s',
-        async (_c, onGoogle) => {
+        'stores without alert and ties nothing when %s (refused, reason %s)',
+        async (_c, reason, onGoogle) => {
           const { app, signals, policies, events, deps } = setup(true, {
             mutationMode: 'gitops',
             billingAccountId: ACCOUNT,
@@ -424,6 +428,11 @@ describe('POST /v1/pubsub/budget', () => {
           ).toBeNull();
           expect(deps.logger.warn).toHaveBeenCalledWith(
             expect.stringContaining('tf-budget-9'),
+            expect.objectContaining({ code: 'BUDGET_NOT_VERIFIED', reason }),
+          );
+          expect(deps.logger.warn).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ code: 'BUDGET_READ_FAILED' }),
           );
         },
       );
@@ -504,6 +513,50 @@ describe('POST /v1/pubsub/budget', () => {
         expect(signals).toEqual([]);
         expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
       });
+
+      it.each([
+        [
+          'a refused permission',
+          new GcpCoreError('FORBIDDEN', 'denied'),
+          'FORBIDDEN',
+        ],
+        [
+          'an unavailable API',
+          new GcpCoreError('UPSTREAM_UNAVAILABLE', 'down'),
+          'UPSTREAM_UNAVAILABLE',
+        ],
+        ['an unknown error', new Error('boom'), 'INTERNAL'],
+      ])(
+        'a read failure (%s) is logged as BUDGET_READ_FAILED with its error class, never as a refusal, and logs no token or payload',
+        async (_c, error, errorClass) => {
+          const { app, budgets, deps } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+          });
+          const secret = 'ya29.secret-token-value';
+          (error as Error).message = `${(error as Error).message} ${secret}`;
+          jest.spyOn(budgets, 'findByDisplayName').mockRejectedValue(error);
+          expect((await send(app)).status).toBe(204);
+          expect(deps.logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('tf-budget-9'),
+            { code: 'BUDGET_READ_FAILED', budgetId: 'tf-budget-9', projectId: 'demo-project-002', errorClass },
+          );
+          expect(deps.logger.warn).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ code: 'BUDGET_NOT_VERIFIED' }),
+          );
+          const logged = JSON.stringify([
+            (deps.logger.warn as jest.Mock).mock.calls,
+            (deps.logger.info as jest.Mock).mock.calls,
+            (deps.logger.error as jest.Mock).mock.calls,
+          ]);
+          expect(logged).not.toContain(secret);
+          expect(logged).not.toContain('boom');
+          expect(logged).not.toContain('Bearer');
+          expect(logged).not.toContain('costAmount');
+        },
+      );
 
       it('pubsub.verifyBudget false: ties by display name and account alone, as before', async () => {
         const { app, policies } = setup(true, {

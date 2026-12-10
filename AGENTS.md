@@ -8,7 +8,7 @@ This repository follows the shared [Belayline](https://github.com/francoisgn/bel
 
 backstage-gcp-spend-protection is an Apache-2.0 Backstage plugin for self-service FinOps budgets, pacing and
 fast-growth alerts, and reversible spend caps on Google Cloud projects. It is part of the GCP plugin suite for Backstage:
-the suite contract is [SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/claude/idp-backstage-migration-vguvf7/docs/suite/SUITE.md)
+the suite contract is [SUITE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/suite/SUITE.md)
 and wins over local preferences. Start with [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), the spec
 [docs/spec/gcp-spend-protection-spec.md](docs/spec/gcp-spend-protection-spec.md) (the intent) and
 [.harness/docs/ESSENTIALS.md](.harness/docs/ESSENTIALS.md).

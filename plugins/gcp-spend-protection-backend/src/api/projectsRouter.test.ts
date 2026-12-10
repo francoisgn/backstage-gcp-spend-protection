@@ -131,6 +131,9 @@ function setup(
           async queueBudgetSync(projectId: string) {
             staged.queued.push(projectId);
           },
+          async recordRequestNotification() {
+            throw new Error('not used by the router');
+          },
         },
         audit: {
           async append(entry: any) {

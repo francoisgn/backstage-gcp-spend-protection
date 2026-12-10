@@ -261,6 +261,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   outbox,
                   notifications: gcpCore.notifications,
                   itsm: gcpCore.itsm,
+                  writes: createTransactionalWrites(knex),
                   settings: config.notifications,
                   link: baseUrl?.startsWith('https://')
                     ? `${baseUrl.replace(/\/$/, '')}/gcp-spend`

@@ -1,7 +1,8 @@
 /**
  * One database transaction for a state change and its audit row (suite review, class 1): the policy, the exception
- * request, the budget-sync queue and the `spend_audit_log` row commit together or not at all. An audit row is never
- * written after the commit of the change it records, and a change is never kept without its audit row.
+ * request, the budget-sync queue, the notification state of a request and the `spend_audit_log` row commit together or
+ * not at all. An audit row is never written after the commit of the change it records, and a change is never kept
+ * without its audit row.
  */
 import {
   AuditLog,
@@ -14,7 +15,7 @@ import { createSpendStore, SpendStore } from './SpendStore';
 
 export interface TransactionalWriteScope {
   store: Pick<SpendStore, 'upsertPolicy' | 'createThresholdRequest'>;
-  outbox: Pick<OutboxStore, 'queueBudgetSync'>;
+  outbox: Pick<OutboxStore, 'queueBudgetSync' | 'recordRequestNotification'>;
   audit: Pick<AuditLog, 'append'>;
 }
 
