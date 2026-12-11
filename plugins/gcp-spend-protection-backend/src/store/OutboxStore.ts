@@ -58,6 +58,11 @@ export interface PendingRequestNotification {
   earlierEventRecorded: boolean;
   /** The FinOps mail went out (the request may still wait for its ITSM event). */
   mailSent: boolean;
+  /**
+   * gcp-core skipped the mail for a reason a retry can never clear (`no-recipient`, issue #71): the mail is not sent
+   * again for this version of the request. Null otherwise.
+   */
+  mailSkippedReason: string | null;
   /** The ITSM event of this version was recorded (with or without a ticket key): never recorded again. */
   itsmRecorded: boolean;
   /**
@@ -109,6 +114,8 @@ export interface OutboxStore {
       notified: boolean;
       /** The FinOps mail went out (recorded even when another channel is retried). */
       mailSent?: boolean;
+      /** The mail was skipped for good (gcp-core `NotificationSkipReason`, issue #71): never sent again. */
+      mailSkippedReason?: string;
       /** The ITSM event was recorded (recorded even when another channel is retried). */
       itsmRecorded?: boolean;
       /** The ITSM event was refused for good (terminal `notify_failed`, with this reason): never sent again. */
@@ -276,6 +283,7 @@ export function createOutboxStore(knex: Knex): OutboxStore {
           r.itsm_recorded_for !== undefined &&
           !sameTime(r.itsm_recorded_for, r.created_at),
         mailSent: r.mail_sent_at !== null && r.mail_sent_at !== undefined,
+        mailSkippedReason: r.mail_skipped_reason ?? null,
         // A requester update clears it and keeps the ticket key: the key alone no longer means "recorded".
         itsmRecorded:
           r.itsm_recorded_at !== null && r.itsm_recorded_at !== undefined,
@@ -292,6 +300,10 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         patch.itsm_ticket_url = outcome.ticketUrl;
       }
       if (outcome.mailSent) patch.mail_sent_at = now;
+      if (outcome.mailSkippedReason) {
+        patch.mail_skipped_at = now;
+        patch.mail_skipped_reason = outcome.mailSkippedReason;
+      }
       if (outcome.itsmRecorded) {
         patch.itsm_recorded_at = now;
         patch.itsm_recorded_for = request.createdAt;

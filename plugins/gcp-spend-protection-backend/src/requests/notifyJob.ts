@@ -14,7 +14,14 @@
  * A request is notified once every configured channel is done. A `skipped` answer (gcp-core `notifications.mode: log`,
  * gcp-core or ITSM in shadow mode), or no channel configured at all (no `finopsRecipients`, `itsm: false`), leaves the
  * request pending: it is counted `skipped` (not a failure of the run) and retried, so it is sent once a real channel
- * is configured.
+ * is configured. A mail that gcp-core skips for a reason a retry can never clear is the exception (issue #71): gcp-core
+ * answers `skipped` with a `reason` (`NotificationSkipReason`, `NotificationResult.reason`, gcp-core-common
+ * `src/types.ts` at the gcp-core commit pinned in `package.json`): `shadow` (shadow mode) and `log-only` (mode `log`)
+ * end when the operator goes live, so they are retried; `no-recipient` (live, but no address passed the e-mail check
+ * and no catalog user could be reached) is final for this version of the request, so the mail is recorded as skipped
+ * for good (`mail_skipped_reason`), not sent again, and audited once (`threshold_request.notify_skipped`, in the same
+ * transaction). A missing or unknown reason (an older gcp-core, a provider override) is read as transient. A requester
+ * update clears it.
  *
  * An ITSM event that gcp-core refuses as invalid (`INVALID_REQUEST`, issue #50) is refused for good: the request
  * records the terminal `notify_failed` state with that reason and its audit row in one transaction, the run reports
@@ -22,6 +29,7 @@
  * The mail does not wait for it and keeps its own retry. Any other failure is transient and retried.
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
+import type { NotificationSkipReason } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type {
   GcpItsmHook,
   NotificationProvider,
@@ -43,6 +51,13 @@ const ACTOR = `system:${SPEND_NOTIFY_JOB}`;
  * `failed` result of the create call; `itsm/real.test.ts`) and is retried like any other failure.
  */
 const FINAL_ITSM_ERRORS: ReadonlySet<string> = new Set(['INVALID_REQUEST']);
+/**
+ * gcp-core `NotificationSkipReason` values (gcp-core-common `src/types.ts`) that a retry can never clear: nobody could be
+ * reached. `shadow` and `log-only` are not final: they end when the operator goes live.
+ */
+const FINAL_SKIP_REASONS: ReadonlySet<NotificationSkipReason> = new Set([
+  'no-recipient',
+]);
 
 export interface RequestNotificationDeps {
   store: Pick<SpendStore, 'startJobRun' | 'finishJobRun'>;
@@ -90,6 +105,9 @@ export async function runRequestNotifications(
       let ticketKey = r.ticketIsCurrent ? r.ticketKey : null;
       let ticketUrl = r.ticketIsCurrent ? r.ticketUrl : null;
       let mailSent = r.mailSent;
+      // A mail skipped for good in an earlier run (the other channel is still retried): never sent again.
+      const mailSkippedBefore = r.mailSkippedReason !== null;
+      let mailSkipped: NotificationSkipReason | undefined;
       let itsmRecorded = r.itsmRecorded;
       // ok: no channel failed in a way a retry can clear; done: every configured channel delivered, or refused for
       // good (a final refusal is reported as a failure of this run, once).
@@ -154,7 +172,12 @@ export async function runRequestNotifications(
           // one, so the mail goes out without it.
           mayMail = t.status !== 'failed' || final;
         }
-        if (mayMail && !mailSent && deps.settings.finopsRecipients.length > 0) {
+        if (
+          mayMail &&
+          !mailSent &&
+          !mailSkippedBefore &&
+          deps.settings.finopsRecipients.length > 0
+        ) {
           const ticket = ticketKey ? `\nTicket: ${ticketKey}` : '';
           const sent = await deps.notifications.send({
             to: deps.settings.finopsRecipients,
@@ -173,7 +196,16 @@ export async function runRequestNotifications(
             );
           }
           if (sent.status === 'sent') mailSent = true;
-          else done = false;
+          else if (
+            sent.status === 'skipped' &&
+            sent.reason &&
+            FINAL_SKIP_REASONS.has(sent.reason)
+          ) {
+            mailSkipped = sent.reason;
+            deps.logger.info(
+              `${SPEND_NOTIFY_JOB}: mail of request ${r.id} skipped for good (${sent.reason}), not retried`,
+            );
+          } else done = false;
         }
       } catch (e) {
         ok = false;
@@ -188,44 +220,67 @@ export async function runRequestNotifications(
         notified: complete,
         mailSent,
         itsmRecorded,
+        ...(mailSkipped ? { mailSkippedReason: mailSkipped } : {}),
         ...(newTicket ? { ticketKey, ticketUrl } : {}),
       };
       let recorded: boolean;
       try {
-        recorded = refusal
-          ? await deps.writes(async tx => {
-              const written = await tx.outbox.recordRequestNotification(
+        recorded =
+          refusal || mailSkipped
+            ? await deps.writes(async tx => {
+                const written = await tx.outbox.recordRequestNotification(
+                  r,
+                  {
+                    ...outcome,
+                    ...(refusal ? { notifyFailedReason: refusal } : {}),
+                  },
+                  deps.now(),
+                );
+                if (written && refusal) {
+                  await tx.audit.append({
+                    actor: ACTOR,
+                    action: 'threshold_request.notify_failed',
+                    target: r.projectId,
+                    reason: refusal,
+                    dryRun: false,
+                    details: { requestId: r.id, channel: 'itsm' },
+                  });
+                }
+                if (written && mailSkipped) {
+                  await tx.audit.append({
+                    actor: ACTOR,
+                    action: 'threshold_request.notify_skipped',
+                    target: r.projectId,
+                    reason: mailSkipped,
+                    dryRun: false,
+                    details: { requestId: r.id, channel: 'mail' },
+                  });
+                }
+                return written;
+              })
+            : await deps.outbox.recordRequestNotification(
                 r,
-                { ...outcome, notifyFailedReason: refusal },
+                outcome,
                 deps.now(),
               );
-              if (written) {
-                await tx.audit.append({
-                  actor: ACTOR,
-                  action: 'threshold_request.notify_failed',
-                  target: r.projectId,
-                  reason: refusal,
-                  dryRun: false,
-                  details: { requestId: r.id, channel: 'itsm' },
-                });
-              }
-              return written;
-            })
-          : await deps.outbox.recordRequestNotification(r, outcome, deps.now());
       } catch (e) {
-        // The refusal and its audit row are one transaction: both rolled back. Only this request fails; the others of
-        // the run go on. What this run did is still recorded (the mail sent is never sent again), without the
-        // refusal, which the next run reaches again, refuses again, and audits.
+        // The refusal, or the skip, and its audit row are one transaction: both rolled back. Only this request fails;
+        // the others of the run go on. What this run did is still recorded (the mail sent is never sent again), but
+        // neither the refusal nor the skip: a skip stored without its audit row would never be audited, so the next
+        // run skips again (no mail goes out, the send is a skip) and audits it once, and refuses the event again.
         failed++;
         deps.logger.warn(
           `${SPEND_NOTIFY_JOB}: request ${r.id} outcome not recorded${
             refusal ? ' (refusal and audit row rolled back)' : ''
+          }${
+            mailSkipped ? ' (skip and audit row rolled back)' : ''
           }: ${errorSummary(e)}`,
         );
         try {
+          const partial = outcome;
           await deps.outbox.recordRequestNotification(
             r,
-            { ...outcome, notified: false },
+            { ...partial, notified: false },
             deps.now(),
           );
         } catch (e2) {
@@ -253,7 +308,8 @@ export async function runRequestNotifications(
         );
         skipped++;
       } else if (refusal) failed++;
-      else if (complete) notified++;
+      else if (complete && (mailSent || itsmRecorded)) notified++;
+      // Nothing was delivered and nothing is left to retry (the mail was skipped for good): not a failure.
       else if (ok) skipped++;
       else failed++;
     }

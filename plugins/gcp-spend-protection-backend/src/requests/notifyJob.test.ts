@@ -710,6 +710,131 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     expect(last).not.toContain('Ticket:');
   });
 
+  describe('a skipped mail with a reason (gcp-core NotificationSkipReason, issue #71)', () => {
+    /** A provider that skips every send with `reason`, counting the calls. */
+    const skippingWith = (reason?: 'shadow' | 'no-recipient' | 'log-only') => {
+      const n = createSimulatedNotificationProvider();
+      const state = { calls: 0, reason };
+      n.send = async () => {
+        state.calls++;
+        return {
+          status: 'skipped',
+          provider: 'simulated',
+          ...(state.reason ? { reason: state.reason } : {}),
+        };
+      };
+      return Object.assign(n, { state });
+    };
+    const mailOnly = { finopsRecipients: ['finops@example.com'], itsm: false };
+    const skipAudit = () =>
+      knex('spend_audit_log').where({
+        action: 'threshold_request.notify_skipped',
+      });
+
+    it('no-recipient is final: the request leaves the queue, the mail is never retried, and the skip is audited once', async () => {
+      const { id } = await request();
+      const notifications = skippingWith('no-recipient');
+      const { base } = deps({ notifications, settings: mailOnly });
+      expect(await runRequestNotifications(base)).toMatchObject({
+        status: 'succeeded',
+        notified: 0,
+        skipped: 1,
+        failed: 0,
+      });
+      const [row] = await knex('spend_threshold_requests').where({ id });
+      expect(row.notified_at).not.toBeNull();
+      expect(row.mail_sent_at).toBeNull();
+      expect(row).toMatchObject({ mail_skipped_reason: 'no-recipient' });
+      expect(row.mail_skipped_at).not.toBeNull();
+      for (const min of [30, 400, 2000]) {
+        expect(
+          await runRequestNotifications({ ...base, now: () => at(min) }),
+        ).toMatchObject({ status: 'succeeded', notified: 0, skipped: 0 });
+      }
+      expect(notifications.state.calls).toBe(1);
+      expect(await skipAudit()).toEqual([
+        expect.objectContaining({
+          actor: `system:${SPEND_NOTIFY_JOB}`,
+          target: 'demo-project-001',
+          reason: 'no-recipient',
+        }),
+      ]);
+    });
+
+    it('while the ITSM event is still retried, the mail already skipped for good is not sent again and the audit stays at one row', async () => {
+      await request();
+      const notifications = skippingWith('no-recipient');
+      const { base, itsm } = deps({ notifications });
+      const record = itsm.recordEvent.bind(itsm);
+      let skip = true;
+      itsm.recordEvent = async e => (skip ? { status: 'skipped' } : record(e));
+      expect(await runRequestNotifications(base)).toMatchObject({
+        notified: 0,
+        skipped: 1,
+      });
+      expect(
+        await runRequestNotifications({ ...base, now: () => at(30) }),
+      ).toMatchObject({ notified: 0, skipped: 1 });
+      skip = false;
+      expect(
+        await runRequestNotifications({ ...base, now: () => at(90) }),
+      ).toMatchObject({ notified: 1, skipped: 0 });
+      expect(notifications.state.calls).toBe(1);
+      expect(itsm.events).toHaveLength(1);
+      expect(await skipAudit()).toHaveLength(1);
+    });
+
+    it.each(['shadow', 'log-only', undefined] as const)(
+      'a transient skip (%s) keeps today\'s retry: nothing recorded, nothing audited, sent after go-live',
+      async reason => {
+        const { id } = await request();
+        const notifications = skippingWith(reason);
+        const { base } = deps({ notifications, settings: mailOnly });
+        for (const min of [1, 30, 90]) {
+          expect(
+            await runRequestNotifications({ ...base, now: () => at(min) }),
+          ).toMatchObject({ status: 'succeeded', notified: 0, skipped: 1 });
+        }
+        expect(notifications.state.calls).toBe(3);
+        const [row] = await knex('spend_threshold_requests').where({ id });
+        expect(row.notified_at).toBeNull();
+        expect(row.mail_skipped_reason).toBeNull();
+        expect(await skipAudit()).toEqual([]);
+        const live = createSimulatedNotificationProvider();
+        expect(
+          await runRequestNotifications({
+            ...base,
+            notifications: live,
+            now: () => at(400),
+          }),
+        ).toMatchObject({ notified: 1, skipped: 0 });
+        expect(live.outbox).toHaveLength(1);
+      },
+    );
+
+    it('a requester update clears the final skip: the new version gets its own mail attempt', async () => {
+      const { id } = await request();
+      const notifications = skippingWith('no-recipient');
+      const { base } = deps({ notifications, settings: mailOnly });
+      await runRequestNotifications(base);
+      await store.createThresholdRequest({
+        projectId: 'demo-project-001',
+        requesterEmail: 'owner@example.com',
+        requestedThreshold: 12000,
+        requestedCapMode: 'SOFT',
+        requestedMarginPct: null,
+        justification: 'launch month, larger',
+        createdAt: at(5),
+      });
+      const [row] = await knex('spend_threshold_requests').where({ id });
+      expect(row.mail_skipped_at).toBeNull();
+      expect(row.mail_skipped_reason).toBeNull();
+      notifications.state.reason = undefined;
+      await runRequestNotifications({ ...base, now: () => at(10) });
+      expect(notifications.state.calls).toBe(2);
+    });
+  });
+
   it('without a recipient nor ITSM nothing can be sent: skipped, kept pending for when one is configured', async () => {
     const { id } = await request();
     const { base, notifications } = deps({
