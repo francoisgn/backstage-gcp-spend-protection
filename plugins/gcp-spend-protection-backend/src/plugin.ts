@@ -102,6 +102,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           userInfo: deps.userInfo,
           catalog: deps.catalog,
           auth: deps.auth,
+          logger,
         });
         const access: RequestAccess = {
           async identify(req) {
