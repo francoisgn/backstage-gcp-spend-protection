@@ -198,6 +198,107 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     ]);
   });
 
+  describe('a failed audit write of a refusal fails only its own row (issue #67)', () => {
+    const request2 = () =>
+      store.createThresholdRequest({
+        projectId: 'demo-project-002',
+        requesterEmail: 'second@example.com',
+        requestedThreshold: 7000,
+        requestedCapMode: 'SOFT',
+        requestedMarginPct: null,
+        justification: 'second project',
+        createdAt: at(0),
+      });
+    /** `writes` whose audit insert throws while `state.fail` is set. */
+    const failingAudit = (state: { fail: boolean }) => {
+      const real = createTransactionalWrites(knex);
+      const writes: typeof real = fn =>
+        real(tx =>
+          fn({
+            ...tx,
+            audit: {
+              append: async entry => {
+                if (state.fail) throw new Error('audit insert failed');
+                return tx.audit.append(entry);
+              },
+            },
+          }),
+        );
+      return writes;
+    };
+    /** The ITSM hook refuses the first project as invalid, records the second one. */
+    const refusingFirstProject = (
+      itsm: ReturnType<typeof createSimulatedItsmHook>,
+    ) => {
+      const record = itsm.recordEvent.bind(itsm);
+      const calls: Record<string, number> = {};
+      itsm.recordEvent = async e => {
+        calls[e.projectId] = (calls[e.projectId] ?? 0) + 1;
+        return e.projectId === 'demo-project-001'
+          ? { status: 'failed', error: 'INVALID_REQUEST' }
+          : record(e);
+      };
+      return calls;
+    };
+
+    it('the other rows of the run are still processed, the refusal rolls back with its audit row, and no mail is sent twice', async () => {
+      const first = await request();
+      const second = await request2();
+      const state = { fail: true };
+      const logger = mockServices.logger.mock();
+      const { base, notifications, itsm } = deps({
+        writes: failingAudit(state),
+        logger,
+      });
+      const calls = refusingFirstProject(itsm);
+      expect(await runRequestNotifications(base)).toMatchObject({
+        status: 'failed',
+        notified: 1,
+        failed: 1,
+      });
+      // The second request, after the failing one in the run, is notified.
+      const [row2] = await knex('spend_threshold_requests').where({
+        id: second.id,
+      });
+      expect(row2.notified_at).not.toBeNull();
+      // The refusal and its audit row are one transaction: neither is kept.
+      const [row1] = await knex('spend_threshold_requests').where({
+        id: first.id,
+      });
+      expect(row1.notify_failed_reason).toBeNull();
+      expect(row1.notify_failed_at).toBeNull();
+      expect(row1.notified_at).toBeNull();
+      expect(
+        await knex('spend_audit_log').where({
+          action: 'threshold_request.notify_failed',
+        }),
+      ).toEqual([]);
+      // The mail already sent for it is recorded (and its retry delay), so the next run does not send it again.
+      expect(row1.mail_sent_at).not.toBeNull();
+      expect(row1.notification_attempts).toBe(1);
+      expect(notifications.outbox).toHaveLength(2);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(`request ${first.id}`),
+      );
+      // The next run, audit healthy again: the refusal is recorded and audited once, nothing is mailed again.
+      state.fail = false;
+      expect(
+        await runRequestNotifications({ ...base, now: () => at(30) }),
+      ).toMatchObject({ status: 'failed', notified: 0, failed: 1 });
+      const [again] = await knex('spend_threshold_requests').where({
+        id: first.id,
+      });
+      expect(again).toMatchObject({ notify_failed_reason: 'INVALID_REQUEST' });
+      expect(
+        await knex('spend_audit_log').where({
+          action: 'threshold_request.notify_failed',
+        }),
+      ).toHaveLength(1);
+      expect(notifications.outbox).toHaveLength(2);
+      expect(calls).toEqual({ 'demo-project-001': 2, 'demo-project-002': 1 });
+    });
+  });
+
   it('after an ITSM refusal, a mail that failed is still retried (only the refused event stops)', async () => {
     const { id } = await request();
     const { base, notifications, itsm } = deps();

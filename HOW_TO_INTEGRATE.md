@@ -193,8 +193,11 @@ writes), opens a new one.
   is logged with its error code; the mail waits for the ticket unless gcp-core refuses the event as invalid
   (`INVALID_REQUEST`). That refusal is final: the mail goes out without a ticket, the request records the state
   `notify_failed` with the reason (audit action `threshold_request.notify_failed`), the run reports it failed once,
-  and the event is never sent again for that version of the request (a requester update tries again); any other
-  failure is retried. The mail and the ITSM event (with or without a ticket key from the hook) are each sent once per
+  and the event is never sent again for that version of the request. A requester update clears the state and the
+  event is tried again, but the values gcp-core refuses (the project id and the requester's e-mail address) cannot change
+  through an update, so the event is refused and audited again. A refusal that cannot be written with its audit row (a database error) fails only
+  that request in the run: its other results (the mail sent) are kept, the refusal is retried and audited on the next
+  run. Any other failure is retried. The mail and the ITSM event (with or without a ticket key from the hook) are each sent once per
   version of the request, even when the other one is retried. When its requester changes a pending request, the mail
   and the ITSM event go out again with the new amount: once an event was recorded for an earlier version (with or
   without a ticket key from the hook), the new event has the action `threshold_request.update` and names the earlier
