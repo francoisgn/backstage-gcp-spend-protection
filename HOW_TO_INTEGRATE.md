@@ -189,7 +189,14 @@ writes), opens a new one.
   5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core
   only logs (`gcpCore.notifications.mode: log`, its default) or runs in shadow, or when neither recipients nor ITSM
   are configured, nothing is delivered: the job counts the request `skipped` and keeps it pending (retried with the
-  same growing delay, at most every 6 hours), so it is sent once a real channel is live. A failed mail or ITSM event
+  same growing delay, at most every 6 hours), so it is sent once a real channel is live. gcp-core tells why it skipped
+  (`NotificationResult.reason`, `NotificationSkipReason`): `shadow` and `log-only` end when you go live, so they are
+  retried; `no-recipient` (live, but no address passed gcp-core's e-mail check and no catalog user could be reached) is
+  final for that version of the request: the mail is not retried, the request leaves the queue (its row keeps
+  `mail_skipped_reason`), the run counts it `skipped` once, and the audit log gets one row, action
+  `threshold_request.notify_skipped` with the reason. The ITSM event, if enabled, keeps its own retry. Fix the
+  recipients, then ask the requester to update the request (an update clears the skip and the mail is tried again). A
+  skip without a reason (an older gcp-core or a custom provider) is retried as before. A failed mail or ITSM event
   is logged with its error code; the mail waits for the ticket unless gcp-core refuses the event as invalid
   (`INVALID_REQUEST`). That refusal is final: the mail goes out without a ticket, the request records the state
   `notify_failed` with the reason (audit action `threshold_request.notify_failed`), the run reports it failed once,

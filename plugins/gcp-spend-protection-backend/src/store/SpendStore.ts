@@ -355,6 +355,8 @@ export function createSpendStore(knex: Knex): SpendStore {
            created_at = EXCLUDED.created_at,
            notified_at = NULL,
            mail_sent_at = NULL,
+           mail_skipped_at = NULL,
+           mail_skipped_reason = NULL,
            itsm_recorded_at = NULL,
            notify_failed_at = NULL,
            notify_failed_reason = NULL,
