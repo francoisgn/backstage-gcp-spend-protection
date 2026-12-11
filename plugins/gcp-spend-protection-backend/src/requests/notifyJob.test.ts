@@ -297,6 +297,60 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
       expect(notifications.outbox).toHaveLength(2);
       expect(calls).toEqual({ 'demo-project-001': 2, 'demo-project-002': 1 });
     });
+
+    it('a failed audit write of a final skip fails only its own row: the skip is audited once on the next run, and the other rows proceed', async () => {
+      const first = await request();
+      const second = await request2();
+      const state = { fail: true };
+      const calls: Record<string, number> = {};
+      const notifications = createSimulatedNotificationProvider();
+      const send = notifications.send.bind(notifications);
+      notifications.send = async m => {
+        calls[m.subject] = (calls[m.subject] ?? 0) + 1;
+        return m.subject.endsWith('demo-project-001')
+          ? { status: 'skipped', provider: 'simulated', reason: 'no-recipient' }
+          : send(m);
+      };
+      const { base } = deps({
+        notifications,
+        writes: failingAudit(state),
+        settings: { finopsRecipients: ['finops@example.com'], itsm: false },
+      });
+      const skipAudit = () =>
+        knex('spend_audit_log').where({
+          action: 'threshold_request.notify_skipped',
+        });
+      expect(await runRequestNotifications(base)).toMatchObject({
+        status: 'failed',
+        notified: 1,
+        failed: 1,
+      });
+      const [row2] = await knex('spend_threshold_requests').where({
+        id: second.id,
+      });
+      expect(row2.notified_at).not.toBeNull();
+      // The skip and its audit row are one transaction, and the fallback does not keep the skip without its audit row.
+      const [row1] = await knex('spend_threshold_requests').where({
+        id: first.id,
+      });
+      expect(row1.mail_skipped_reason).toBeNull();
+      expect(row1.mail_skipped_at).toBeNull();
+      expect(row1.notified_at).toBeNull();
+      expect(row1.notification_attempts).toBe(1);
+      expect(await skipAudit()).toEqual([]);
+      state.fail = false;
+      await runRequestNotifications({ ...base, now: () => at(30) });
+      expect(await skipAudit()).toEqual([
+        expect.objectContaining({
+          target: 'demo-project-001',
+          reason: 'no-recipient',
+        }),
+      ]);
+      await runRequestNotifications({ ...base, now: () => at(400) });
+      expect(await skipAudit()).toHaveLength(1);
+      expect(calls['Budget exception request for demo-project-001']).toBe(2);
+      expect(calls['Budget exception request for demo-project-002']).toBe(1);
+    });
   });
 
   it('after an ITSM refusal, a mail that failed is still retried (only the refused event stops)', async () => {
@@ -785,7 +839,7 @@ describeWithPostgres(`${SPEND_NOTIFY_JOB} job on PostgreSQL 16`, () => {
     });
 
     it.each(['shadow', 'log-only', undefined] as const)(
-      'a transient skip (%s) keeps today\'s retry: nothing recorded, nothing audited, sent after go-live',
+      "a transient skip (%s) keeps today's retry: nothing recorded, nothing audited, sent after go-live",
       async reason => {
         const { id } = await request();
         const notifications = skippingWith(reason);

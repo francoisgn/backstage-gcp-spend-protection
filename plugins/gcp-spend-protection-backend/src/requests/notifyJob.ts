@@ -277,7 +277,7 @@ export async function runRequestNotifications(
           }: ${errorSummary(e)}`,
         );
         try {
-          const partial = outcome;
+          const { mailSkippedReason: _skip, ...partial } = outcome;
           await deps.outbox.recordRequestNotification(
             r,
             { ...partial, notified: false },
