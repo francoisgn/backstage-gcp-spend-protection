@@ -42,7 +42,14 @@ import { errorSummary } from '../util/errorSummary';
 export const SPEND_NOTIFY_JOB = 'spend-notify';
 const BATCH = 50;
 const ACTOR = `system:${SPEND_NOTIFY_JOB}`;
-/** gcp-core error codes that a retry can never clear: the ITSM event is refused for good. */
+/**
+ * gcp-core error codes that a retry can never clear: the ITSM event is refused for good. Only `INVALID_REQUEST` counts.
+ * Source (gcp-core commit pinned in `package.json`, 37865aa): the bare code `INVALID_REQUEST` reaches the hook result
+ * only from the trusted-field checks, `trusted()` of `plugins/gcp-core-node/src/itsm/real.ts` (`trustedField` of
+ * `helpers/trustedFields.ts`: `plugin`, `action`, `projectId`, `actorEmail`), which refuse a value before any call.
+ * An answer of the ITSM provider itself, a HTTP 400 included, arrives as `UPSTREAM_ERROR (HTTP 400)` (same file, the
+ * `failed` result of the create call; `itsm/real.test.ts`) and is retried like any other failure.
+ */
 const FINAL_ITSM_ERRORS: ReadonlySet<string> = new Set(['INVALID_REQUEST']);
 /**
  * gcp-core `NotificationSkipReason` values (gcp-core-common `src/types.ts`) that a retry can never clear: nobody could be
@@ -216,40 +223,75 @@ export async function runRequestNotifications(
         ...(mailSkipped ? { mailSkippedReason: mailSkipped } : {}),
         ...(newTicket ? { ticketKey, ticketUrl } : {}),
       };
-      const recorded =
-        refusal || mailSkipped
-          ? await deps.writes(async tx => {
-              const written = await tx.outbox.recordRequestNotification(
+      let recorded: boolean;
+      try {
+        recorded =
+          refusal || mailSkipped
+            ? await deps.writes(async tx => {
+                const written = await tx.outbox.recordRequestNotification(
+                  r,
+                  {
+                    ...outcome,
+                    ...(refusal ? { notifyFailedReason: refusal } : {}),
+                  },
+                  deps.now(),
+                );
+                if (written && refusal) {
+                  await tx.audit.append({
+                    actor: ACTOR,
+                    action: 'threshold_request.notify_failed',
+                    target: r.projectId,
+                    reason: refusal,
+                    dryRun: false,
+                    details: { requestId: r.id, channel: 'itsm' },
+                  });
+                }
+                if (written && mailSkipped) {
+                  await tx.audit.append({
+                    actor: ACTOR,
+                    action: 'threshold_request.notify_skipped',
+                    target: r.projectId,
+                    reason: mailSkipped,
+                    dryRun: false,
+                    details: { requestId: r.id, channel: 'mail' },
+                  });
+                }
+                return written;
+              })
+            : await deps.outbox.recordRequestNotification(
                 r,
-                {
-                  ...outcome,
-                  ...(refusal ? { notifyFailedReason: refusal } : {}),
-                },
+                outcome,
                 deps.now(),
               );
-              if (written && refusal) {
-                await tx.audit.append({
-                  actor: ACTOR,
-                  action: 'threshold_request.notify_failed',
-                  target: r.projectId,
-                  reason: refusal,
-                  dryRun: false,
-                  details: { requestId: r.id, channel: 'itsm' },
-                });
-              }
-              if (written && mailSkipped) {
-                await tx.audit.append({
-                  actor: ACTOR,
-                  action: 'threshold_request.notify_skipped',
-                  target: r.projectId,
-                  reason: mailSkipped,
-                  dryRun: false,
-                  details: { requestId: r.id, channel: 'mail' },
-                });
-              }
-              return written;
-            })
-          : await deps.outbox.recordRequestNotification(r, outcome, deps.now());
+      } catch (e) {
+        // The refusal, or the skip, and its audit row are one transaction: both rolled back. Only this request fails;
+        // the others of the run go on. What this run did is still recorded (the mail sent is never sent again), but
+        // neither the refusal nor the skip: a skip stored without its audit row would never be audited, so the next
+        // run skips again (no mail goes out, the send is a skip) and audits it once, and refuses the event again.
+        failed++;
+        deps.logger.warn(
+          `${SPEND_NOTIFY_JOB}: request ${r.id} outcome not recorded${
+            refusal ? ' (refusal and audit row rolled back)' : ''
+          }${
+            mailSkipped ? ' (skip and audit row rolled back)' : ''
+          }: ${errorSummary(e)}`,
+        );
+        try {
+          const { mailSkippedReason: _skip, ...partial } = outcome;
+          await deps.outbox.recordRequestNotification(
+            r,
+            { ...partial, notified: false },
+            deps.now(),
+          );
+        } catch (e2) {
+          deps.logger.warn(
+            `${SPEND_NOTIFY_JOB}: request ${
+              r.id
+            } partial outcome not recorded: ${errorSummary(e2)}`,
+          );
+        }
+        continue;
+      }
       if (!recorded) {
         // Changed by its requester (or decided) during the run: the newer version is notified on the next run. An event
         // recorded in this run is still kept on the request, with its ticket if any, so the ticket is not orphaned and
